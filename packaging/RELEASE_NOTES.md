@@ -1,3 +1,12 @@
+## New in 0.2.7
+
+- **Paste any Spotify or SoundCloud share.** What the share buttons copy now works as it is:
+  SoundCloud's "Listen to … on #SoundCloud https://on.soundcloud.com/…", Spotify's
+  `spotify.link/…` short links, and `/embed/`, `/user/…/playlist/` and `play.spotify.com` links.
+  SoundCloud's own playlists (`soundcloud.com/discover/sets/…`) work too.
+- **Paste while something downloads.** A link pasted while the open tab is busy goes to an empty
+  tab (a new one if needed), ready to start.
+
 ## New in 0.2.6
 
 - **Tabs: download several links at once.** Press **+** at the top of the window (or ⌘T / Ctrl+T)

@@ -517,12 +517,28 @@ impl State {
     }
 
     /// Cmd-V with no field focused: the text becomes the link.
+    /// The link alone goes in the field (shared text has words around it). While this tab
+    /// downloads or shows its poster, a pasted link opens in an empty tab (a new one if none).
     pub fn paste(&mut self, text: &str) {
-        if self.phase == Phase::Idle && !self.settings_open {
-            self.show_history = false;
-            self.link.replace_text(text.trim());
-            self.notice.clear();
+        if self.settings_open || self.login_open {
+            return;
         }
+        let link = find_link(text);
+        if self.phase != Phase::Idle {
+            if link.is_none() {
+                return;
+            }
+            let empty = (0..self.tabs.len()).find(|&k| {
+                k != self.tab && self.tabs[k].phase == Phase::Idle && self.tabs[k].link.text.trim().is_empty()
+            });
+            match empty {
+                Some(k) => self.switch_tab(k),
+                None => self.new_tab(),
+            }
+        }
+        self.show_history = false;
+        self.link.replace_text(link.as_deref().unwrap_or(text.trim()));
+        self.notice.clear();
     }
 
     pub fn close_settings(&mut self) {
@@ -538,7 +554,7 @@ impl State {
 
     /// The pasted text as a Spotify or SoundCloud link, or None.
     pub fn link_url(&self) -> Option<String> {
-        spotify_link(&self.link.text).or_else(|| soundcloud_link(&self.link.text))
+        find_link(&self.link.text)
     }
 
     /// Starts a session for the pasted link.
@@ -1829,31 +1845,40 @@ pub fn civil(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-/// Accepts `open.spotify.com/{playlist,album,track}/…` (with or without the scheme or an intl
-/// prefix) and `spotify:{playlist,album,track}:…`. Returns the trimmed link.
+/// The first Spotify or SoundCloud link in pasted text. Share buttons often copy a sentence
+/// around the link ("Listen to … on #SoundCloud https://on.soundcloud.com/…").
+pub fn find_link(text: &str) -> Option<String> {
+    text.split_whitespace()
+        .map(|w| w.trim_matches(|c: char| matches!(c, '(' | ')' | '<' | '>' | '[' | ']' | '"' | '\'' | ',' | ';' | '!')).trim_end_matches('.'))
+        .find_map(|w| spotify_link(w).or_else(|| soundcloud_link(w)))
+}
+
+/// Accepts Spotify playlist, album and track links: `open.spotify.com/{kind}/{id}` (also with an
+/// `intl-xx`, `embed` or `user/<name>` part, or on `play.spotify.com`), `spotify:{kind}:{id}`
+/// (also `spotify:user:<name>:playlist:{id}`), and the `spotify.link` share links (the engine
+/// follows them). Returns a clean `https://` link without `?si=`.
 pub fn spotify_link(text: &str) -> Option<String> {
     let t = text.trim();
     if t.is_empty() || t.contains(char::is_whitespace) {
         return None;
     }
+    let kinds = ["playlist", "album", "track"];
+    let good_id = |id: &str| id.len() >= 10 && id.chars().all(|c| c.is_ascii_alphanumeric());
+    let pair = |parts: &[&str]| parts.windows(2).find(|w| kinds.contains(&w[0]) && good_id(w[1])).map(|w| format!("https://open.spotify.com/{}/{}", w[0], w[1]));
     if let Some(rest) = t.strip_prefix("spotify:") {
-        let mut it = rest.split(':');
-        let (kind, id) = (it.next()?, it.next()?);
         // The backend reads web links, so give it one.
-        return (matches!(kind, "playlist" | "album" | "track") && !id.is_empty()).then(|| format!("https://open.spotify.com/{kind}/{id}"));
+        return pair(&rest.split(':').collect::<Vec<_>>());
     }
     let rest = t.strip_prefix("https://").or_else(|| t.strip_prefix("http://")).unwrap_or(t);
-    let rest = rest.strip_prefix("open.spotify.com/")?;
-    let mut parts = rest.split('/').filter(|p| !p.is_empty());
-    let mut kind = parts.next()?;
-    if kind.starts_with("intl-") {
-        kind = parts.next()?;
-    }
-    let id = parts.next()?.split('?').next()?;
-    if matches!(kind, "playlist" | "album" | "track") && id.len() >= 10 && id.chars().all(|c| c.is_ascii_alphanumeric()) {
-        Some(if t.starts_with("http") { t.to_string() } else { format!("https://{t}") })
-    } else {
-        None
+    let rest = rest.split(['?', '#']).next()?;
+    let (host, path) = rest.split_once('/')?;
+    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    match host.to_ascii_lowercase().as_str() {
+        "open.spotify.com" | "play.spotify.com" => pair(&parts),
+        "spotify.link" | "spotify.app.link" if parts.len() == 1 && parts[0].chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') => {
+            Some(format!("https://spotify.link/{}", parts[0]))
+        }
+        _ => None,
     }
 }
 
@@ -1871,6 +1896,10 @@ pub fn soundcloud_link(text: &str) -> Option<String> {
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
     match host.to_ascii_lowercase().as_str() {
         "on.soundcloud.com" if parts.len() == 1 => Some(format!("https://on.soundcloud.com/{}", parts[0])),
+        // SoundCloud's own playlists ("Weekly", mixes) are sets of "discover".
+        "soundcloud.com" | "www.soundcloud.com" | "m.soundcloud.com" if parts.len() >= 3 && parts[0] == "discover" && parts[1] == "sets" => {
+            Some(format!("https://soundcloud.com/{}", parts.join("/")))
+        }
         // A profile alone is not enough (which of its pages?): it needs a track, a set, or its tracks/likes.
         "soundcloud.com" | "www.soundcloud.com" | "m.soundcloud.com" if parts.len() >= 2 && !["discover", "search", "you", "upload", "stream"].contains(&parts[0]) => {
             Some(format!("https://soundcloud.com/{}", parts.join("/")))
@@ -1889,7 +1918,8 @@ mod tests {
         assert_eq!(soundcloud_link(" m.soundcloud.com/forss/sets/soulhack ").unwrap(), "https://soundcloud.com/forss/sets/soulhack");
         assert_eq!(soundcloud_link("https://on.soundcloud.com/AbC123").unwrap(), "https://on.soundcloud.com/AbC123");
         assert!(soundcloud_link("https://soundcloud.com/forss").is_none(), "a profile alone");
-        assert!(soundcloud_link("https://soundcloud.com/discover/sets/x").is_none());
+        assert!(soundcloud_link("https://soundcloud.com/discover/sets").is_none());
+        assert!(soundcloud_link("https://soundcloud.com/search/sets").is_none());
         assert!(soundcloud_link("https://open.spotify.com/track/4aawyAB9vmqN3uQ7FjRGTy").is_none());
         assert!(soundcloud_link("https://soundcloud.com.example/a/b").is_none());
     }
@@ -1903,6 +1933,45 @@ mod tests {
         assert!(spotify_link("https://open.spotify.com/artist/4aawyAB9vmqN3uQ7FjRGTy").is_none());
         assert!(spotify_link("https://example.com/playlist/4aawyAB9vmqN3uQ7FjRGTy").is_none());
         assert!(spotify_link("hello").is_none());
+        let pl = "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M";
+        for l in [
+            "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=abc123",
+            "https://open.spotify.com/embed/playlist/37i9dQZF1DXcBWIGoYBM5M",
+            "https://open.spotify.com/user/spotify/playlist/37i9dQZF1DXcBWIGoYBM5M",
+            "https://play.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M",
+            "spotify:user:spotify:playlist:37i9dQZF1DXcBWIGoYBM5M",
+        ] {
+            assert_eq!(spotify_link(l).as_deref(), Some(pl), "{l}");
+        }
+        assert_eq!(spotify_link("https://spotify.link/AbCdEf12345").unwrap(), "https://spotify.link/AbCdEf12345");
+        assert_eq!(spotify_link("spotify.app.link/AbCdEf12345").unwrap(), "https://spotify.link/AbCdEf12345");
+    }
+
+    #[test]
+    fn a_link_pasted_while_downloading_opens_a_tab() {
+        let mut s = State::new(None);
+        s.phase = Phase::Running;
+        s.paste("hello");
+        assert_eq!(s.tabs.len(), 1, "not a link: nothing happens");
+        s.paste("Listen on #SoundCloud https://on.soundcloud.com/AbC123");
+        assert_eq!((s.tabs.len(), s.tab, s.phase), (2, 1, Phase::Idle));
+        assert_eq!(s.link.text, "https://on.soundcloud.com/AbC123");
+        s.switch_tab(0);
+        s.new_tab();
+        s.switch_tab(0);
+        s.paste("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M");
+        assert_eq!((s.tabs.len(), s.tab), (3, 2), "the empty tab is used");
+    }
+
+    #[test]
+    fn links_inside_shared_text() {
+        assert_eq!(find_link("Listen to Soulhack by Forss on #SoundCloud\nhttps://on.soundcloud.com/AbC123").unwrap(), "https://on.soundcloud.com/AbC123");
+        assert_eq!(find_link("Check this out (https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=x).").unwrap(), "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M");
+        assert_eq!(find_link("https://soundcloud.com/discover/sets/weekly::forss").unwrap(), "https://soundcloud.com/discover/sets/weekly::forss");
+        assert!(find_link("no link here https://example.com/a").is_none());
+        let mut s = State::new(None);
+        s.link.replace_text("Listen on #SoundCloud https://soundcloud.com/forss/sets/soulhack?si=1");
+        assert_eq!(s.link_url().unwrap(), "https://soundcloud.com/forss/sets/soulhack");
     }
 
     #[test]

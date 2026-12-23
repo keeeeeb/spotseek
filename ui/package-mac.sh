@@ -6,6 +6,8 @@
 #   ui/package-mac.sh            -> ui/target/Spotseek.app
 #   ui/package-mac.sh --install  -> also replaces /Applications/Spotseek.app
 #                                   (the old app goes to the Trash)
+# CARGO_TARGET=aarch64-apple-darwin builds for that target instead of this Mac's own (the release
+# builds the Apple Silicon app on an Intel Mac this way).
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -15,15 +17,24 @@ OUT="$ROOT/ui/target/Spotseek.app"
 # macOS 12 (Monterey) or later: the oldest the bundled tools run on (Deno needs 12).
 export MACOSX_DEPLOYMENT_TARGET=12.0
 
+if [ -n "${CARGO_TARGET:-}" ]; then
+  ENGINE_BIN="$ROOT/engine/target/$CARGO_TARGET/release"
+  UI_BIN="$ROOT/ui/target/$CARGO_TARGET/release"
+else
+  ENGINE_BIN="$ROOT/engine/target/release"
+  UI_BIN="$ROOT/ui/target/release"
+fi
+TARGET_ARGS=${CARGO_TARGET:+--target $CARGO_TARGET}
+
 echo "Building the engine..."
-(cd "$ROOT/engine" && cargo build --release)
+(cd "$ROOT/engine" && cargo build --release $TARGET_ARGS)
 echo "Building the Rune UI..."
-(cd "$ROOT/ui" && cargo build --release)
+(cd "$ROOT/ui" && cargo build --release $TARGET_ARGS)
 
 rm -rf "$OUT"
 mkdir -p "$OUT/Contents/MacOS" "$OUT/Contents/Resources"
-cp "$ROOT/ui/target/release/spotseek" "$OUT/Contents/MacOS/spotseek"
-cp "$ROOT/engine/target/release/spotseek-backend" "$OUT/Contents/MacOS/spotseek-backend"
+cp "$UI_BIN/spotseek" "$OUT/Contents/MacOS/spotseek"
+cp "$ENGINE_BIN/spotseek-backend" "$OUT/Contents/MacOS/spotseek-backend"
 if [ -d "$ROOT/build/bin" ]; then cp -R "$ROOT/build/bin" "$OUT/Contents/Resources/bin"; fi
 if [ -d "$ROOT/build/notices" ]; then cp -R "$ROOT/build/notices" "$OUT/Contents/Resources/licenses"; fi
 

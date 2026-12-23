@@ -48,7 +48,8 @@ jobs:
           PY
 
   # A small LGPL ffmpeg (only what Spotseek and yt-dlp use), built from source once per change of
-  # the script and kept in the Actions cache. See scripts/build-ffmpeg.sh.
+  # the script and kept in the Actions cache. See scripts/build-ffmpeg.sh. The Mac ones are built
+  # in the macos job.
   ffmpeg:
     name: ffmpeg (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
@@ -57,10 +58,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Apple Silicon, cross-compiled on the Intel runner: since Dec 14, 2026 no Apple Silicon
-          # runner (macos-latest, macos-15) has picked up a job of this repository.
-          - { platform: darwin-arm64, runner: macos-15-intel }
-          - { platform: darwin-x64, runner: macos-15-intel }
           - { platform: linux-x64, runner: ubuntu-22.04 }
           - { platform: win-x64, runner: ubuntu-22.04 }
     steps:
@@ -93,21 +90,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Apple Silicon, cross-compiled on an Intel runner (no Apple Silicon runner picks up this
-          # repository's jobs). The tests run there for Intel; the arm64 app cannot be started there,
-          # so it is checked for its architecture instead of smoke-tested.
-          - name: macOS (Apple Silicon)
-            runner: macos-15-intel
-            platform: darwin-arm64
-            arch: arm64
-            target: aarch64-apple-darwin
-            artifact: Spotseek-macOS-arm64
-          # Intel Macs (2015 to 2020), built and tested on an Intel runner.
-          - name: macOS (Intel)
-            runner: macos-15-intel
-            platform: darwin-x64
-            arch: x64
-            artifact: Spotseek-macOS-x64
           - name: Windows (x64)
             runner: windows-latest
             platform: win-x64
@@ -132,8 +114,6 @@ jobs:
           sudo apt-get install -y --no-install-recommends libasound2-dev libdbus-1-dev pkg-config \
             libwayland-dev libxkbcommon-dev libgl1-mesa-dev xorg-dev
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -166,40 +146,6 @@ jobs:
           cp build/ffmpeg/ffmpeg* build/bin/
           cp build/ffmpeg/licenses/* build/notices/
           if [ "$RUNNER_OS" != Windows ]; then chmod +x build/bin/*; fi
-      - name: Package and test macOS app
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          case "${{ matrix.arch }}" in arm64) want=arm64 ;; x64) want=x86_64 ;; esac
-          # The app window (Rune UI) is the app; the engine runs next to it as its backend.
-          # package-mac.sh builds both (for CARGO_TARGET when set), adds build/bin and
-          # build/notices, and signs ad hoc.
-          CARGO_TARGET="${{ matrix.target }}" VERSION="$APP_VERSION" ui/package-mac.sh
-          mv ui/target/Spotseek.app Spotseek.app
-          codesign --verify --deep --strict Spotseek.app
-          # Every program in the app must run on the target Mac without Rosetta: each holds
-          # code for that architecture.
-          for f in Spotseek.app/Contents/MacOS/* Spotseek.app/Contents/Resources/bin/*; do
-            archs=$(lipo -archs "$f")
-            echo "$f: $archs"
-            case " $archs " in *" $want "*) ;; *) echo "::error::$f has no $want code ($archs)"; exit 1 ;; esac
-          done
-          if [ "$(uname -m)" = "$want" ]; then
-            python scripts/smoke-test.py Spotseek.app/Contents/Resources/bin Spotseek.app/Contents/MacOS/spotseek Spotseek.app/Contents/MacOS/spotseek-backend
-          else
-            echo "::notice::Built for $want on $(uname -m): the smoke test runs only on a $want Mac."
-          fi
-          mkdir -p build/artifacts
-          name=Spotseek-macOS-${{ matrix.arch }}
-          # The zip is what the app's updater and Homebrew download.
-          ditto -c -k --sequesterRsrc --keepParent Spotseek.app "build/artifacts/$name.zip"
-          # The disk image is for people: drag Spotseek to Applications.
-          dmg=$(mktemp -d)/Spotseek
-          mkdir -p "$dmg"
-          ditto Spotseek.app "$dmg/Spotseek.app"
-          ln -s /Applications "$dmg/Applications"
-          hdiutil create -volname Spotseek -srcfolder "$dmg" -fs HFS+ -format UDZO -ov "build/artifacts/$name.dmg"
-          hdiutil verify "build/artifacts/$name.dmg"
       - name: Package Windows app
         if: runner.os == 'Windows'
         shell: pwsh
@@ -275,9 +221,108 @@ jobs:
           path: build/artifacts/*
           if-no-files-found: error
 
+  # Both Mac apps in one job on one Intel runner. GitHub's Mac runners are scarce for this
+  # repository (since Dec 14, 2026 no Apple Silicon runner has picked up its jobs, and Intel ones
+  # often wait until GitHub cancels the job), so the release waits for one Mac, not four.
+  # Apple Silicon is cross-compiled: it cannot start here, so it is checked for its architecture
+  # instead of smoke-tested.
+  macos:
+    needs: prepare
+    name: macOS (Intel and Apple Silicon)
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    env:
+      APP_VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            ui
+            engine
+      - id: ffmpeg-x64
+        uses: actions/cache@v4
+        with:
+          path: build/ffmpeg-darwin-x64
+          key: ffmpeg-mac-darwin-x64-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+      - id: ffmpeg-arm64
+        uses: actions/cache@v4
+        with:
+          path: build/ffmpeg-darwin-arm64
+          key: ffmpeg-mac-darwin-arm64-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+      - name: Build ffmpeg (Intel)
+        if: steps.ffmpeg-x64.outputs.cache-hit != 'true'
+        run: bash scripts/build-ffmpeg.sh darwin-x64 build/ffmpeg-darwin-x64
+      - name: Build ffmpeg (Apple Silicon)
+        if: steps.ffmpeg-arm64.outputs.cache-hit != 'true'
+        run: bash scripts/build-ffmpeg.sh darwin-arm64 build/ffmpeg-darwin-arm64
+      - name: Test the engine and the app window
+        shell: bash
+        run: |
+          (cd engine && cargo test --release --locked)
+          (cd ui && cargo test --release --locked)
+      - name: Package and test both apps
+        shell: bash
+        run: |
+          mkdir -p build/artifacts
+          for arch in x64 arm64; do
+            echo "::group::Spotseek-macOS-$arch"
+            case $arch in
+              x64) want=x86_64; target= ;;
+              arm64) want=arm64; target=aarch64-apple-darwin ;;
+            esac
+            platform=darwin-$arch
+            rm -rf build/bin build/notices Spotseek.app
+            python scripts/fetch-tools.py build/bin $platform
+            python scripts/collect-notices.py build/notices $platform
+            cp build/ffmpeg-$platform/ffmpeg* build/bin/
+            cp build/ffmpeg-$platform/licenses/* build/notices/
+            chmod +x build/bin/*
+            # The app window (Rune UI) is the app; the engine runs next to it as its backend.
+            # package-mac.sh builds both (for CARGO_TARGET when set), adds build/bin and
+            # build/notices, and signs ad hoc.
+            CARGO_TARGET="$target" VERSION="$APP_VERSION" ui/package-mac.sh
+            mv ui/target/Spotseek.app Spotseek.app
+            codesign --verify --deep --strict Spotseek.app
+            # Every program in the app must run on the target Mac without Rosetta: each holds
+            # code for that architecture.
+            for f in Spotseek.app/Contents/MacOS/* Spotseek.app/Contents/Resources/bin/*; do
+              archs=$(lipo -archs "$f")
+              echo "$f: $archs"
+              case " $archs " in *" $want "*) ;; *) echo "::error::$f has no $want code ($archs)"; exit 1 ;; esac
+            done
+            if [ "$(uname -m)" = "$want" ]; then
+              python scripts/smoke-test.py Spotseek.app/Contents/Resources/bin Spotseek.app/Contents/MacOS/spotseek Spotseek.app/Contents/MacOS/spotseek-backend
+            else
+              echo "::notice::Built for $want on $(uname -m): the smoke test runs only on a $want Mac."
+            fi
+            name=Spotseek-macOS-$arch
+            # The zip is what the app's updater and Homebrew download.
+            ditto -c -k --sequesterRsrc --keepParent Spotseek.app "build/artifacts/$name.zip"
+            # The disk image is for people: drag Spotseek to Applications.
+            dmg=$(mktemp -d)/Spotseek
+            mkdir -p "$dmg"
+            ditto Spotseek.app "$dmg/Spotseek.app"
+            ln -s /Applications "$dmg/Applications"
+            hdiutil create -volname Spotseek -srcfolder "$dmg" -fs HFS+ -format UDZO -ov "build/artifacts/$name.dmg"
+            hdiutil verify "build/artifacts/$name.dmg"
+            echo "::endgroup::"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Spotseek-macOS
+          path: build/artifacts/*
+          if-no-files-found: error
+
   release:
     if: startsWith(github.ref, 'refs/tags/') || inputs.draft_release
-    needs: [prepare, build]
+    needs: [prepare, build, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write

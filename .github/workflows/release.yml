@@ -57,7 +57,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { platform: darwin-arm64, runner: macos-latest }
+          # Apple Silicon, cross-compiled on the Intel runner: since Dec 14, 2026 no Apple Silicon
+          # runner (macos-latest, macos-15) has picked up a job of this repository.
+          - { platform: darwin-arm64, runner: macos-15-intel }
           - { platform: darwin-x64, runner: macos-15-intel }
           - { platform: linux-x64, runner: ubuntu-22.04 }
           - { platform: win-x64, runner: ubuntu-22.04 }
@@ -91,10 +93,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Apple Silicon, cross-compiled on an Intel runner (no Apple Silicon runner picks up this
+          # repository's jobs). The tests run there for Intel; the arm64 app cannot be started there,
+          # so it is checked for its architecture instead of smoke-tested.
           - name: macOS (Apple Silicon)
-            runner: macos-latest
+            runner: macos-15-intel
             platform: darwin-arm64
             arch: arm64
+            target: aarch64-apple-darwin
             artifact: Spotseek-macOS-arm64
           # Intel Macs (2015 to 2020), built and tested on an Intel runner.
           - name: macOS (Intel)
@@ -126,6 +132,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends libasound2-dev libdbus-1-dev pkg-config \
             libwayland-dev libxkbcommon-dev libgl1-mesa-dev xorg-dev
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -162,13 +170,25 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          case "${{ matrix.arch }}" in arm64) test "$(uname -m)" = arm64 ;; x64) test "$(uname -m)" = x86_64 ;; esac
+          case "${{ matrix.arch }}" in arm64) want=arm64 ;; x64) want=x86_64 ;; esac
           # The app window (Rune UI) is the app; the engine runs next to it as its backend.
-          # package-mac.sh builds both, adds build/bin and build/notices, and signs ad hoc.
-          VERSION="$APP_VERSION" ui/package-mac.sh
+          # package-mac.sh builds both (for CARGO_TARGET when set), adds build/bin and
+          # build/notices, and signs ad hoc.
+          CARGO_TARGET="${{ matrix.target }}" VERSION="$APP_VERSION" ui/package-mac.sh
           mv ui/target/Spotseek.app Spotseek.app
           codesign --verify --deep --strict Spotseek.app
-          python scripts/smoke-test.py Spotseek.app/Contents/Resources/bin Spotseek.app/Contents/MacOS/spotseek Spotseek.app/Contents/MacOS/spotseek-backend
+          # Every program in the app must run on the target Mac without Rosetta: each holds
+          # code for that architecture.
+          for f in Spotseek.app/Contents/MacOS/* Spotseek.app/Contents/Resources/bin/*; do
+            archs=$(lipo -archs "$f")
+            echo "$f: $archs"
+            case " $archs " in *" $want "*) ;; *) echo "::error::$f has no $want code ($archs)"; exit 1 ;; esac
+          done
+          if [ "$(uname -m)" = "$want" ]; then
+            python scripts/smoke-test.py Spotseek.app/Contents/Resources/bin Spotseek.app/Contents/MacOS/spotseek Spotseek.app/Contents/MacOS/spotseek-backend
+          else
+            echo "::notice::Built for $want on $(uname -m): the smoke test runs only on a $want Mac."
+          fi
           mkdir -p build/artifacts
           name=Spotseek-macOS-${{ matrix.arch }}
           # The zip is what the app's updater and Homebrew download.

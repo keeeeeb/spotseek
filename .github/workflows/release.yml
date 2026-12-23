@@ -57,7 +57,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { platform: darwin-arm64, runner: macos-latest }
+          # Apple Silicon. Named exactly: since Dec 2026 macos-latest jobs here wait and are cancelled.
+          - { platform: darwin-arm64, runner: macos-15 }
           - { platform: darwin-x64, runner: macos-15-intel }
           - { platform: linux-x64, runner: ubuntu-22.04 }
           - { platform: win-x64, runner: ubuntu-22.04 }
@@ -92,7 +93,7 @@ jobs:
       matrix:
         include:
           - name: macOS (Apple Silicon)
-            runner: macos-latest
+            runner: macos-15
             platform: darwin-arm64
             arch: arm64
             artifact: Spotseek-macOS-arm64

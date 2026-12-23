@@ -19,6 +19,8 @@
 - When several patches have collected, the next release can be a **minor** one (0.3.0).
 - **The repository owner (keeeeeb) decides minor and major bumps.** Ask before you make one; do patches without asking.
 - Release: merge `dev` into `main` (see Branches), then `gh workflow run release.yml --ref main -f version=X.Y.Z -f draft_release=true`.
+  When GitHub's Mac runners are not available, add `-f mac_runner=self-hosted` to run the Mac job on the
+  owner's Mac (`docs/self-hosted-runner.md`).
   When every job passes, publish the draft (`gh release edit vX.Y.Z --draft=false --latest`).
 - Update `packaging/RELEASE_NOTES.md` (it is the release text) and the version in `ui/Cargo.toml`
   and `engine/Cargo.toml` (the app compares it with the newest release to offer the update).

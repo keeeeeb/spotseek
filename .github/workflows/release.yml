@@ -13,6 +13,11 @@ on:
         description: Create a draft release after both platform checks pass
         type: boolean
         default: false
+      mac_runner:
+        description: "Mac for the macOS job: GitHub's Intel Mac, or your own Mac (a self-hosted runner with the label spotseek-release)"
+        type: choice
+        options: [github, self-hosted]
+        default: github
 
 permissions:
   contents: read
@@ -224,12 +229,15 @@ jobs:
   # Both Mac apps in one job on one Intel runner. GitHub's Mac runners are scarce for this
   # repository (since Dec 14, 2026 no Apple Silicon runner has picked up its jobs, and Intel ones
   # often wait until GitHub cancels the job), so the release waits for one Mac, not four.
-  # Apple Silicon is cross-compiled: it cannot start here, so it is checked for its architecture
-  # instead of smoke-tested.
+  # The app for the other architecture than the Mac's own is cross-compiled: it cannot start
+  # there, so it is checked for its architecture instead of smoke-tested.
+  # mac_runner "self-hosted" runs it on the owner's Mac instead (a runner with the label
+  # spotseek-release; see docs/self-hosted-runner.md). Only the owner can start this workflow,
+  # and no pull request workflow uses that label.
   macos:
     needs: prepare
     name: macOS (Intel and Apple Silicon)
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS", "spotseek-release"]') || 'macos-15-intel' }}
     timeout-minutes: 120
     env:
       APP_VERSION: ${{ needs.prepare.outputs.version }}
@@ -240,7 +248,7 @@ jobs:
           python-version: "3.13"
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -274,9 +282,12 @@ jobs:
           for arch in x64 arm64; do
             echo "::group::Spotseek-macOS-$arch"
             case $arch in
-              x64) want=x86_64; target= ;;
-              arm64) want=arm64; target=aarch64-apple-darwin ;;
+              x64) want=x86_64; triple=x86_64-apple-darwin ;;
+              arm64) want=arm64; triple=aarch64-apple-darwin ;;
             esac
+            # This Mac's own architecture builds natively (where the tests built); the other one
+            # is cross-compiled.
+            if [ "$(uname -m)" = "$want" ]; then target=; else target=$triple; fi
             platform=darwin-$arch
             rm -rf build/bin build/notices Spotseek.app
             python scripts/fetch-tools.py build/bin $platform

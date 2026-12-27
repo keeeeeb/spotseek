@@ -1,3 +1,10 @@
+## New in 0.2.8
+
+- **Paste a list of links.** Paste many Spotify and SoundCloud links at once, one per line (or with
+  spaces or commas), also mixed: they become one track list and download together. A song that is
+  in two of the links downloads once, and a link that cannot be read is left out (the log says
+  which).
+
 ## New in 0.2.7
 
 - **Paste any Spotify or SoundCloud share.** What the share buttons copy now works as it is:

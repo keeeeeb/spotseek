@@ -124,6 +124,12 @@ fn scene_tabs_running(s: &mut State) {
     s.switch_tab(0);
 }
 
+/// A list of links pasted.
+fn scene_pasted_list(s: &mut State) {
+    s.login_open = false;
+    s.paste("https://open.spotify.com/track/0XdhwShrfjvtaaU1QIhpPe\nhttps://open.spotify.com/track/1x0i1h5XEl8s0rnIAUNNWs\nhttps://soundcloud.com/forss/flickermood");
+}
+
 /// A SoundCloud set pasted.
 fn scene_pasted_soundcloud(s: &mut State) {
     s.link.replace_text("https://soundcloud.com/forss/sets/soulhack");
@@ -482,6 +488,7 @@ fn main() {
             ("idle-signed-out", scene_idle_signed_out),
             ("waiting", scene_waiting),
             ("pasted-soundcloud", scene_pasted_soundcloud),
+            ("pasted-list", scene_pasted_list),
             ("tabs", scene_tabs),
             ("tabs-running", scene_tabs_running),
             ("done-soundcloud", scene_done_soundcloud),

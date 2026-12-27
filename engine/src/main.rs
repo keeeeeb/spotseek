@@ -21,6 +21,7 @@ mod events;
 mod pipeline;
 mod rank;
 mod slsk;
+mod links;
 mod soundcloud;
 mod spotify;
 mod store;
@@ -33,7 +34,7 @@ use std::path::PathBuf;
 use events::{Emitter, Event};
 use pipeline::{Control, Options};
 
-const HELP: &str = "spotseek-backend --cli <spotify-or-soundcloud-url> -o <dir> [options]
+const HELP: &str = "spotseek-backend --cli <spotify-or-soundcloud-url>... -o <dir> [options]
 
   --format F         the files made: mp3, m4a (AAC) or flac (default mp3)
   --bitrate N        mp3 and m4a kbps: 320, 256, 192 or 128 (default 320)
@@ -108,6 +109,8 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "serve" => a.serve = true,
             "timings" | "extract-only" => {}
             _ if flag.starts_with('-') => return Err(format!("unknown flag {flag}")),
+            // More links: one list.
+            _ if !a.url.is_empty() => a.url = format!("{} {arg}", a.url),
             _ => a.url = arg.clone(),
         }
     }
@@ -477,6 +480,7 @@ mod tests {
     fn reads_the_app_windows_command_line() {
         let a = parse_args(&s(&["--cli", "https://open.spotify.com/track/x", "-o", "/out", "--bitrate", "256", "--events", "--user", "me", "--pass-stdin", "--ask", "--cover-out", "/c.jpg", "--manual"])).unwrap();
         assert_eq!(a.url, "https://open.spotify.com/track/x");
+        assert_eq!(parse_args(&s(&["--cli", "u1", "u2", "-o", "/out", "u3"])).unwrap().url, "u1 u2 u3");
         assert_eq!((a.out.as_str(), a.bitrate, a.user.as_str(), a.cover_out.as_str()), ("/out", 256, "me", "/c.jpg"));
         assert!(a.events && a.pass_stdin && a.ask && a.manual && !a.no_fallback);
         assert!(parse_args(&s(&["--cli", "--check-login", "--user", "x"])).unwrap().check_login);

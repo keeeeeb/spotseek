@@ -517,13 +517,13 @@ impl State {
     }
 
     /// Cmd-V with no field focused: the text becomes the link.
-    /// The link alone goes in the field (shared text has words around it). While this tab
+    /// The links alone go in the field (shared text has words around them). While this tab
     /// downloads or shows its poster, a pasted link opens in an empty tab (a new one if none).
     pub fn paste(&mut self, text: &str) {
         if self.settings_open || self.login_open {
             return;
         }
-        let link = find_link(text);
+        let link = joined_links(text);
         if self.phase != Phase::Idle {
             if link.is_none() {
                 return;
@@ -541,6 +541,17 @@ impl State {
         self.notice.clear();
     }
 
+    /// Cmd-V in the link field. A one-line field drops line breaks, so a pasted list would
+    /// become one long word: put spaces there. False: the field pastes as usual.
+    pub fn paste_in_field(&mut self, text: &str) -> bool {
+        if !text.trim().contains(['\n', '\r']) {
+            return false;
+        }
+        self.link.insert(&text.split_whitespace().collect::<Vec<_>>().join(" "));
+        self.notice.clear();
+        true
+    }
+
     pub fn close_settings(&mut self) {
         let dir = self.dir_edit.text.trim();
         if !dir.is_empty() {
@@ -552,9 +563,10 @@ impl State {
         self.settings_open = false;
     }
 
-    /// The pasted text as a Spotify or SoundCloud link, or None.
+    /// The Spotify and SoundCloud links in the pasted text, with spaces between them (as the
+    /// engine takes a list), or None.
     pub fn link_url(&self) -> Option<String> {
-        find_link(&self.link.text)
+        joined_links(&self.link.text)
     }
 
     /// Starts a session for the pasted link.
@@ -569,7 +581,7 @@ impl State {
         self.reset_run();
         self.show_history = false;
         self.phase = Phase::Running;
-        self.stage = if url.contains("soundcloud.com") { "soundcloud" } else { "spotify" }.into();
+        self.stage = first_stage(&url).into();
         self.running_link = url;
         self.session_started = history::now();
         self.session_id = session_id();
@@ -648,7 +660,7 @@ impl State {
         };
         match self.engine_for(&ereq) {
             Ok(engine) => {
-                self.stage = if self.running_link.contains("soundcloud.com") { "soundcloud" } else { "spotify" }.into();
+                self.stage = first_stage(&self.running_link).into();
                 self.run = Some(Run::start(&engine, self.run_id, &req));
             }
             Err(e) => {
@@ -1019,7 +1031,8 @@ impl State {
     /// backend to leave them out; on a follow-up run, ask for the queued tracks only.
     fn collection(&mut self, e: Event) {
         let only: Vec<usize> = if let Some(only) = self.next_only.take() {
-            if e.tracks.len() != self.tracks.len() {
+            // The same list again? (In a list of links, one may fail this time.)
+            if e.tracks.len() != self.tracks.len() || e.tracks.iter().zip(&self.tracks).any(|(a, b)| a.id != b.id) {
                 self.error = "the track list changed; paste the link again".into();
                 if let Some(r) = self.run.as_mut() {
                     r.answer(&[]);
@@ -1556,7 +1569,7 @@ impl State {
         let (sid, j) = key.strip_prefix('h')?.split_once(':')?;
         let s = self.history.sessions.iter().find(|s| s.id == sid)?;
         let t = s.tracks.get(j.parse::<usize>().ok()?)?;
-        Some(Detail::from_saved(t, if s.kind == "playlist" { "" } else { &s.cover }, self.lang))
+        Some(Detail::from_saved(t, if many_covers(&s.kind) { "" } else { &s.cover }, self.lang))
     }
 
     fn detail(&self, t: &Track) -> Detail {
@@ -1604,7 +1617,7 @@ impl State {
             path,
             started: t.started,
             finished,
-            cover: if self.kind == "playlist" { String::new() } else { self.cover.clone() },
+            cover: if many_covers(&self.kind) { String::new() } else { self.cover.clone() },
             moved: false,
             bad: t.state == TState::Missing,
             preview,
@@ -1845,12 +1858,38 @@ pub fn civil(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-/// The first Spotify or SoundCloud link in pasted text. Share buttons often copy a sentence
-/// around the link ("Listen to … on #SoundCloud https://on.soundcloud.com/…").
-pub fn find_link(text: &str) -> Option<String> {
-    text.split_whitespace()
-        .map(|w| w.trim_matches(|c: char| matches!(c, '(' | ')' | '<' | '>' | '[' | ']' | '"' | '\'' | ',' | ';' | '!')).trim_end_matches('.'))
-        .find_map(|w| spotify_link(w).or_else(|| soundcloud_link(w)))
+/// The tracks of this kind of link have their own covers: the link's cover is not theirs.
+fn many_covers(kind: &str) -> bool {
+    matches!(kind, "playlist" | "links")
+}
+
+/// The stage a run of these links starts with.
+fn first_stage(links: &str) -> &'static str {
+    if links.split(' ').all(|l| l.contains("soundcloud.com")) { "soundcloud" } else { "spotify" }
+}
+
+fn joined_links(text: &str) -> Option<String> {
+    Some(find_links(text).join(" ")).filter(|l| !l.is_empty())
+}
+
+/// Every Spotify and SoundCloud link in pasted text, in order, each once. Share buttons often
+/// copy a sentence around the link ("Listen to … on #SoundCloud https://on.soundcloud.com/…"),
+/// and lists come with line breaks, commas, or nothing at all between the links.
+pub fn find_links(text: &str) -> Vec<String> {
+    let mut text = text.to_string();
+    for start in ["https://", "http://", "spotify:track:", "spotify:album:"] {
+        text = text.replace(start, &format!(" {start}"));
+    }
+    let mut links: Vec<String> = Vec::new();
+    for w in text.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '|' | '<' | '>' | '"')) {
+        let w = w.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | '\'' | '!')).trim_end_matches('.');
+        if let Some(l) = spotify_link(w).or_else(|| soundcloud_link(w)) {
+            if !links.contains(&l) {
+                links.push(l);
+            }
+        }
+    }
+    links
 }
 
 /// Accepts Spotify playlist, album and track links: `open.spotify.com/{kind}/{id}` (also with an
@@ -1964,11 +2003,54 @@ mod tests {
     }
 
     #[test]
+    fn a_list_of_links() {
+        let a = "https://open.spotify.com/track/0XdhwShrfjvtaaU1QIhpPe";
+        let b = "https://open.spotify.com/track/1x0i1h5XEl8s0rnIAUNNWs";
+        let c = "https://soundcloud.com/forss/flickermood";
+        let want = [a, b, c];
+        for text in [
+            format!("{a}\n{b}\n{c}\n"),
+            format!("{a}?si=1\r\n\r\n{b}?si=2\r\n{c}?si=3"),
+            format!("{a}, {b}; {c}"),
+            format!("{a},{b},{c}"),
+            format!("{a}{b}{c}"),
+            format!("1. {a}\n2. {b}\n- {c}\n- {a}"),
+            format!("one {a} https://example.com/x two {b} three {c}"),
+            "spotify:track:0XdhwShrfjvtaaU1QIhpPe\nspotify:track:1x0i1h5XEl8s0rnIAUNNWs\nsoundcloud.com/forss/flickermood".into(),
+        ] {
+            assert_eq!(find_links(&text), want, "{text}");
+        }
+        let joined = want.join(" ");
+        // With no field focused, and in the field (it is one line).
+        let mut s = State::new(None);
+        s.paste(&format!("{a}\n{b}\n{c}"));
+        assert_eq!(s.link.text, joined);
+        s.link.replace_text("");
+        assert!(s.paste_in_field(&format!("{a}\n{b}\r\n{c}\n")));
+        assert_eq!(s.link.text, joined);
+        assert!(!s.paste_in_field(&format!("{a}\n")), "one link: the field does it");
+        s.start();
+        assert_eq!((s.phase, s.running_link.as_str(), s.stage.as_str()), (Phase::Running, joined.as_str(), "spotify"));
+        assert_eq!(first_stage("https://soundcloud.com/a/b https://on.soundcloud.com/c"), "soundcloud");
+    }
+
+    #[test]
+    fn a_follow_up_run_needs_the_same_tracks() {
+        let ev = |line: &str| backend::parse(line).unwrap();
+        let mut s = State::new(None);
+        s.phase = Phase::Running;
+        s.apply(ev(r#"{"ev":"collection","name":"One + 1","kind":"links","tracks":[{"artist":"A","title":"One","id":"1"},{"artist":"B","title":"Two","id":"2"}]}"#));
+        s.next_only = Some(vec![1]);
+        s.apply(ev(r#"{"ev":"collection","name":"One + 1","kind":"links","tracks":[{"artist":"A","title":"One","id":"1"},{"artist":"C","title":"Three","id":"3"}]}"#));
+        assert!(s.error.contains("changed"));
+    }
+
+    #[test]
     fn links_inside_shared_text() {
-        assert_eq!(find_link("Listen to Soulhack by Forss on #SoundCloud\nhttps://on.soundcloud.com/AbC123").unwrap(), "https://on.soundcloud.com/AbC123");
-        assert_eq!(find_link("Check this out (https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=x).").unwrap(), "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M");
-        assert_eq!(find_link("https://soundcloud.com/discover/sets/weekly::forss").unwrap(), "https://soundcloud.com/discover/sets/weekly::forss");
-        assert!(find_link("no link here https://example.com/a").is_none());
+        assert_eq!(joined_links("Listen to Soulhack by Forss on #SoundCloud\nhttps://on.soundcloud.com/AbC123").unwrap(), "https://on.soundcloud.com/AbC123");
+        assert_eq!(joined_links("Check this out (https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=x).").unwrap(), "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M");
+        assert_eq!(joined_links("https://soundcloud.com/discover/sets/weekly::forss").unwrap(), "https://soundcloud.com/discover/sets/weekly::forss");
+        assert!(joined_links("no link here https://example.com/a").is_none());
         let mut s = State::new(None);
         s.link.replace_text("Listen on #SoundCloud https://soundcloud.com/forss/sets/soulhack?si=1");
         assert_eq!(s.link_url().unwrap(), "https://soundcloud.com/forss/sets/soulhack");

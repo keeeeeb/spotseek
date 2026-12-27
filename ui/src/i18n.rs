@@ -41,7 +41,11 @@ impl Lang {
         }
     }
 
-    /// The kind of link: playlist, album or track.
+    pub fn links(self, n: usize) -> String {
+        if n == 1 { "1 LINK".into() } else { format!("{n} LINKS") }
+    }
+
+    /// The kind of link: playlist, album, track, or links (a pasted list).
     pub fn kind(self, kind: &str) -> String {
         match (self, kind) {
             (Lang::Es, "album") => "ÁLBUM".into(),

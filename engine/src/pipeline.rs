@@ -15,7 +15,7 @@ use crate::convert::{self, Format, Tags, Tools, safe_name};
 use crate::events::{Emitter, Event, TrackInfo};
 use crate::rank::{self, Ranker};
 use crate::slsk::{self, Client, ConnectError, Progress};
-use crate::soundcloud;
+use crate::links;
 use crate::spotify::{self, Track};
 use crate::store::{Store, folder_of};
 use crate::youtube::{Candidate, YtDlp};
@@ -307,15 +307,7 @@ async fn run_in(o: Options, emit: Emitter, mut controls: mpsc::UnboundedReceiver
         });
     }
 
-    let coll = if soundcloud::is_link(&o.input) {
-        emit.emit(Event::phase("soundcloud"));
-        emit.emit(Event::log("Reading SoundCloud metadata..."));
-        soundcloud::extract(&YtDlp { bin: o.ytdlp.clone() }, &o.input, o.limit).await.map_err(|e| anyhow!("soundcloud: {e}"))?
-    } else {
-        emit.emit(Event::phase("spotify"));
-        emit.emit(Event::log("Reading Spotify metadata..."));
-        spotify::extract(&o.input).await.map_err(|e| anyhow!("spotify: {e}"))?
-    };
+    let coll = links::read(&o.ytdlp, &o.input, o.limit, &emit).await?;
     let mut tracks = coll.tracks.clone();
     if o.limit > 0 && tracks.len() > o.limit {
         tracks.truncate(o.limit);

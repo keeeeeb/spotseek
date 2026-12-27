@@ -2,7 +2,8 @@
 
 A small desktop app that downloads music as mp3, m4a (AAC) or FLAC files. Paste a
 public Spotify **playlist**, **album**, or **track** link, or a SoundCloud **track**,
-**set**, or a profile's **tracks** or **likes** page. Tracks download from Soulseek
+**set**, or a profile's **tracks** or **likes** page. Or paste a list of links (Spotify and
+SoundCloud, mixed): they download as one list. Tracks download from Soulseek
 first (also FLAC and WAV); a SoundCloud track Soulseek does not have comes from its
 own SoundCloud page; the gaps are filled from YouTube Music; and
 every file becomes the format you choose in the settings, at the bitrate you
@@ -162,7 +163,7 @@ engine/target/release/spotseek-backend --cli "<spotify-or-soundcloud-url>" \
   -o ~/Music/Spotseek --format mp3 --bitrate 320
 ```
 
-`--help` lists every option (`--format m4a|flac`, `--limit N`, `--skip-soulseek`,
+Several links after `--cli` download as one list. `--help` lists every option (`--format m4a|flac`, `--limit N`, `--skip-soulseek`,
 `--no-fallback`, …). The Soulseek account comes from `--user NAME --pass-stdin`, or
 from `~/.config/sockseek/sockseek.conf` (see [Soulseek account](#soulseek-account)).
 
@@ -179,6 +180,7 @@ online in one place only, so all tabs share that one engine, its Soulseek sessio
 download slots (12) and the search limit; each tab's link is a job that runs at the same time
 as the others. Stdin lines name the job: `{"job":3,"add":{"url":…,"out":…,"format":"mp3",
 "bitrate":320,"fallback":true,"ask":true,"manual":false,"cover_out":…}}` starts it,
+(`url` may be several links with spaces between them: one track list),
 `{"job":3,"only":[0,2,5]}` answers the track list, `{"job":3,"stop":true}` stops downloading
 (keep and convert what is done), `{"job":3,"cancel":true}` ends it at once, and
 `{"job":3,"pick":{"i":3,"id":7}}` or `{"job":3,"pick":{"i":3,"yt":true}}` downloads that file

@@ -12,7 +12,7 @@ use crate::account::Account;
 use crate::gfx;
 use crate::i18n::{self, Lang};
 use crate::media::{Cover, Wave, clock};
-use crate::model::{Detail, Phase, State, TState, Track};
+use crate::model::{Detail, Phase, State, TState, Track, find_links};
 use crate::notes::Level;
 use crate::update::Up;
 
@@ -168,12 +168,14 @@ fn headline(s: &State, label: &str) -> El {
 
 fn idle(s: &State, size: [f32; 2]) -> El {
     let l = s.lang;
-    let ok = s.link_url().is_some();
+    let links = find_links(&s.link.text).len();
+    let ok = links > 0;
     let has_text = !s.link.text.trim().is_empty();
     let field_w = (size[0] - 220.0).clamp(280.0, 680.0);
     let field = text_input(&s.link, mono(24.0, 500.0)).key("link").single_line().w_full().caret(ink(), red().alpha(0.25))
         .color(ink()).placeholder("open.spotify.com/… · soundcloud.com/…", muted())
         .on_edit(|s: &mut State| &mut s.link)
+        .on_input_paste(|s: &mut State, pasted, _: &mut Tx| s.paste_in_field(pasted.text()))
         .on_submit(|s: &mut State, _: &mut Tx| s.start());
     let underline = el().key("underline").w_full().h(4.0)
         .fill(if ok { red() } else if has_text { ink() } else { ink().alpha(0.25) })
@@ -187,10 +189,12 @@ fn idle(s: &State, size: [f32; 2]) -> El {
         s.notice.clone()
     } else if has_text && !ok {
         l.t("THAT IS NOT A SPOTIFY OR SOUNDCLOUD LINK. PLAYLISTS, ALBUMS, SETS AND TRACKS WORK.", "ESO NO ES UN LINK DE SPOTIFY NI DE SOUNDCLOUD. FUNCIONAN PLAYLISTS, ÁLBUMES, SETS Y CANCIONES.").into()
+    } else if links > 1 {
+        format!("{} · {}", l.links(links), l.t("PRESS ENTER ↵ TO DOWNLOAD ALL", "APRETÁ ENTER ↵ PARA DESCARGAR TODO"))
     } else if ok {
         l.t("PRESS ENTER ↵ TO DOWNLOAD", "APRETÁ ENTER ↵ PARA DESCARGAR").into()
     } else {
-        format!("{} {} {}", l.t("PASTE WITH", "PEGÁ CON"), l.paste_keys(), l.t("ANYWHERE · PLAYLIST, ALBUM OR TRACK", "EN CUALQUIER LADO · PLAYLIST, ÁLBUM O CANCIÓN"))
+        format!("{} {} {}", l.t("PASTE WITH", "PEGÁ CON"), l.paste_keys(), l.t("ANYWHERE · PLAYLIST, ALBUM, TRACK, OR A LIST OF LINKS", "EN CUALQUIER LADO · PLAYLIST, ÁLBUM, CANCIÓN O UNA LISTA DE LINKS"))
     };
     let no_account = s.account == Account::None;
     let hint_color = if has_text && !ok { red() } else { muted() };

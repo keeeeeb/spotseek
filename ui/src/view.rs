@@ -14,6 +14,7 @@ use crate::i18n::{self, Lang};
 use crate::media::{Cover, Wave, clock};
 use crate::model::{Detail, Phase, State, TState, Track, find_links};
 use crate::notes::Level;
+use crate::settings::Fallback;
 use crate::update::Up;
 
 // ------------------------------------------------------------------ look
@@ -210,12 +211,16 @@ fn idle(s: &State, size: [f32; 2]) -> El {
             .child(row().key("open-settings-row").gap(10.0).center_y()
                 .child(if no_account { ping("settings-ping") } else { el().key("settings-ping") })
                 .child(link_text("open-settings", l.t("SETTINGS", "AJUSTES")).on_press(|s: &mut State| s.settings_open = true))));
-    // Without an account everything comes from YouTube Music: say so, and offer to sign in.
+    // Without an account everything comes from the fallback: say so, and offer to sign in.
     let account_note = if no_account {
         row().key("no-account").gap(10.0).center_y().cursor(Cursor::Pointer).role("button")
             .on_press(|s: &mut State| s.login_open = true)
             .child(ping("no-account-ping"))
-            .child(text(l.t("NOT SIGNED IN TO SOULSEEK · DOWNLOADS COME FROM YOUTUBE MUSIC (SLOWER) · SIGN IN →", "NO INICIASTE SESIÓN EN SOULSEEK · LAS DESCARGAS VIENEN DE YOUTUBE MUSIC (MÁS LENTO) · ENTRÁ →"))
+            .child(text(match s.settings.fallback {
+                Fallback::YouTube => l.t("NOT SIGNED IN TO SOULSEEK · DOWNLOADS COME FROM YOUTUBE MUSIC (SLOWER) · SIGN IN →", "NO INICIASTE SESIÓN EN SOULSEEK · LAS DESCARGAS VIENEN DE YOUTUBE MUSIC (MÁS LENTO) · ENTRÁ →"),
+                Fallback::SoundCloud => l.t("NOT SIGNED IN TO SOULSEEK · DOWNLOADS COME FROM SOUNDCLOUD ONLY · SIGN IN →", "NO INICIASTE SESIÓN EN SOULSEEK · LAS DESCARGAS VIENEN SOLO DE SOUNDCLOUD · ENTRÁ →"),
+                Fallback::None => l.t("NOT SIGNED IN TO SOULSEEK · NOTHING CAN DOWNLOAD WITHOUT IT · SIGN IN →", "NO INICIASTE SESIÓN EN SOULSEEK · SIN ESO NO SE DESCARGA NADA · ENTRÁ →"),
+            })
                 .font(mono(12.0, 600.0)).color(red()))
     } else {
         el().key("no-account")
@@ -377,6 +382,8 @@ fn status(s: &State) -> &'static str {
         "soulseek" => l.t("SEARCHING SOULSEEK", "BUSCANDO EN SOULSEEK"),
         "youtube" if s.downloading() => l.t("DOWNLOADING FROM YOUTUBE MUSIC", "DESCARGANDO DE YOUTUBE MUSIC"),
         "youtube" => l.t("SEARCHING YOUTUBE MUSIC", "BUSCANDO EN YOUTUBE MUSIC"),
+        "soundcloud_search" if s.downloading() => l.t("DOWNLOADING FROM SOUNDCLOUD", "DESCARGANDO DE SOUNDCLOUD"),
+        "soundcloud_search" => l.t("SEARCHING SOUNDCLOUD", "BUSCANDO EN SOUNDCLOUD"),
         "convert" => match s.settings.format.as_str() {
             "m4a" => l.t("CONVERTING TO M4A", "CONVIRTIENDO A M4A"),
             "flac" => l.t("CONVERTING TO FLAC", "CONVIRTIENDO A FLAC"),
@@ -544,13 +551,16 @@ fn choose_banner(s: &State) -> El {
             .child(text(l.t("BEST FILE FOR ALL", "EL MEJOR PARA TODAS")).font(mono(12.0, 600.0)).color(yellow())))
 }
 
-/// No Soulseek account, or the engine could not sign in: everything comes from YouTube Music.
+/// No Soulseek account, or the engine could not sign in: everything comes from the fallback.
 fn account_banner(s: &State) -> El {
     let l = s.lang;
-    let msg = if s.login_problem {
-        l.t("SOULSEEK COULD NOT SIGN IN · USING YOUTUBE MUSIC · CHECK YOUR ACCOUNT", "SOULSEEK NO PUDO INICIAR SESIÓN · SE USA YOUTUBE MUSIC · REVISÁ TU CUENTA")
-    } else {
-        l.t("NO SOULSEEK ACCOUNT · EVERYTHING COMES FROM YOUTUBE MUSIC (SLOWER)", "SIN CUENTA DE SOULSEEK · TODO VIENE DE YOUTUBE MUSIC (MÁS LENTO)")
+    let msg = match (s.login_problem, s.settings.fallback) {
+        (true, Fallback::YouTube) => l.t("SOULSEEK COULD NOT SIGN IN · USING YOUTUBE MUSIC · CHECK YOUR ACCOUNT", "SOULSEEK NO PUDO INICIAR SESIÓN · SE USA YOUTUBE MUSIC · REVISÁ TU CUENTA"),
+        (true, Fallback::SoundCloud) => l.t("SOULSEEK COULD NOT SIGN IN · USING SOUNDCLOUD · CHECK YOUR ACCOUNT", "SOULSEEK NO PUDO INICIAR SESIÓN · SE USA SOUNDCLOUD · REVISÁ TU CUENTA"),
+        (true, Fallback::None) => l.t("SOULSEEK COULD NOT SIGN IN · CHECK YOUR ACCOUNT", "SOULSEEK NO PUDO INICIAR SESIÓN · REVISÁ TU CUENTA"),
+        (false, Fallback::YouTube) => l.t("NO SOULSEEK ACCOUNT · EVERYTHING COMES FROM YOUTUBE MUSIC (SLOWER)", "SIN CUENTA DE SOULSEEK · TODO VIENE DE YOUTUBE MUSIC (MÁS LENTO)"),
+        (false, Fallback::SoundCloud) => l.t("NO SOULSEEK ACCOUNT · EVERYTHING COMES FROM SOUNDCLOUD", "SIN CUENTA DE SOULSEEK · TODO VIENE DE SOUNDCLOUD"),
+        (false, Fallback::None) => l.t("NO SOULSEEK ACCOUNT · NOTHING CAN DOWNLOAD WITHOUT IT", "SIN CUENTA DE SOULSEEK · SIN ESO NO SE DESCARGA NADA"),
     };
     row().key("account-banner").w_full().h(40.0).px(14.0).gap(12.0).center_y().border(2.0, red())
         .child(ping("account-banner-ping"))
@@ -814,7 +824,11 @@ fn cell(s: &State, i: usize, t: &Track, open: bool, width: f32) -> El {
             (ink(), paper(), format!("{:.0}%", p * 100.0))
         }
         TState::Done => (stripe(i), ink(), if t.soundcloud { "SC".into() } else if t.youtube { "YT".into() } else { "OK".into() }),
-        TState::Failed => (Color::TRANSPARENT, ink(), l.t("TRYING YT…", "PROBANDO YT…").into()),
+        TState::Failed => (Color::TRANSPARENT, ink(), match s.settings.fallback {
+            Fallback::YouTube => l.t("TRYING YT…", "PROBANDO YT…"),
+            Fallback::SoundCloud => l.t("TRYING SC…", "PROBANDO SC…"),
+            Fallback::None => l.t("NOT FOUND", "NO ESTÁ"),
+        }.into()),
         TState::YtSearch | TState::YtDownload => (yellow(), ink(), if t.soundcloud { "→ SC".into() } else { "→ YT".into() }),
         TState::Missing => (Color::TRANSPARENT, muted(), l.t("MISSING", "FALTA").into()),
         TState::Have => (Color::TRANSPARENT, ink(), String::new()),
@@ -959,8 +973,9 @@ fn cand_list(s: &State, i: usize, t: &Track) -> (El, f32) {
     };
     let mut head = row().key("cands-head").w_full().h(28.0).gap(14.0).center_y()
         .child(text(head_text).font(mono(11.0, 600.0)).color(light).grow(1.0).min_w(0.0).truncate());
-    if can_pick && s.settings.fallback {
-        head = head.child(text(l.t("USE YOUTUBE MUSIC →", "USAR YOUTUBE MUSIC →")).key("cand-yt").font(mono(11.0, 600.0)).color(paper()).cursor(Cursor::Pointer).role("button")
+    if can_pick && s.settings.fallback != Fallback::None {
+        let other = if s.settings.fallback == Fallback::SoundCloud { l.t("USE SOUNDCLOUD →", "USAR SOUNDCLOUD →") } else { l.t("USE YOUTUBE MUSIC →", "USAR YOUTUBE MUSIC →") };
+        head = head.child(text(other).key("cand-yt").font(mono(11.0, 600.0)).color(paper()).cursor(Cursor::Pointer).role("button")
             .on_press(move |s: &mut State| s.pick(i, None)));
     }
     let mut list = col().key(format!("cands-{i}")).w_full().px(18.0).pb(12.0).fill(ink()).transition(Transition::none()).instant_changes().child(head);
@@ -1464,9 +1479,12 @@ fn settings_panel(s: &State) -> El {
     };
     let mut lang = row().gap(0.0);
     for (k, name) in [("auto", l.t("SYSTEM", "SISTEMA")), ("en", "ENGLISH"), ("es", "ESPAÑOL")] {
-        lang = lang.child(choice(format!("lang-{k}"), name, s.settings.lang == k).on_press(move |s: &mut State| s.set_lang(k)));
+        lang = lang.child(choice(format!("lang-{k}"), name, s.settings.lang == k).px(12.0).on_press(move |s: &mut State| s.set_lang(k)));
     }
-    let fb = s.settings.fallback;
+    let mut fallback = row().gap(0.0);
+    for (f, key, name) in [(Fallback::YouTube, "fb-youtube", "YOUTUBE"), (Fallback::SoundCloud, "fb-soundcloud", "SOUNDCLOUD"), (Fallback::None, "fb-none", l.t("NOTHING", "NADA"))] {
+        fallback = fallback.child(choice(key.into(), name, s.settings.fallback == f).px(12.0).on_press(move |s: &mut State| s.settings.fallback = f));
+    }
     let panel = col().key("settings").w(600.0).padding(28.0).gap(12.0).fill(paper()).border(3.0, ink())
         .shadow(18.0, 0.0, ink())
         .on_press(|_: &mut State| {})
@@ -1496,11 +1514,8 @@ fn settings_panel(s: &State) -> El {
             .child(choice("files-manual".into(), l.t("I PICK FOR EACH SONG", "ELIJO YO EN CADA CANCIÓN"), s.settings.manual).on_press(|s: &mut State| s.settings.manual = true)))
         .child(row().w_full().gap(28.0)
             .child(col().gap(8.0)
-                .child(label(l.t("WHEN SOULSEEK CANNOT FIND A TRACK", "SI SOULSEEK NO ENCUENTRA UNA CANCIÓN")))
-                .child(row().key("fallback").h(40.0).gap(10.0).center_y().cursor(Cursor::Pointer).on_press(|s: &mut State| s.settings.fallback = !s.settings.fallback)
-                    .child(row().size(22.0, 22.0).center().border(2.0, ink()).fill(if fb { ink() } else { Color::TRANSPARENT })
-                        .child(text(if fb { "✓" } else { "" }).font(mono(13.0, 600.0)).color(paper())))
-                    .child(text(l.t("TRY YOUTUBE MUSIC", "PROBAR CON YOUTUBE MUSIC")).font(mono(14.0, 600.0)).color(ink()))))
+                .child(label(l.t("IF NOT ON SOULSEEK, TRY", "SI NO ESTÁ EN SOULSEEK, PROBAR")))
+                .child(fallback))
             .child(col().gap(8.0).child(label(l.t("LANGUAGE", "IDIOMA"))).child(lang)))
         .child(label(l.t("LISTENING", "ESCUCHAR")))
         .child(row().key("hover-play").gap(10.0).center_y().cursor(Cursor::Pointer).on_press(|s: &mut State| {
@@ -1578,10 +1593,20 @@ fn login_window(s: &State) -> El {
         .child(login_form(s))
         .child(el().w_full().h(2.0).fill(ink().alpha(0.15)))
         .child(row().w_full().gap(14.0).center_y()
-            .child(text(l.t(
-                "Without an account everything comes from YouTube Music: slower, and the quality is lower.",
-                "Sin cuenta, todo se baja de YouTube Music: es más lento y la calidad es menor.",
-            )).font(mono(11.0, 500.0)).color(muted()).wrap().shrink().grow(1.0).min_w(0.0))
+            .child(text(match s.settings.fallback {
+                Fallback::YouTube => l.t(
+                    "Without an account everything comes from YouTube Music: slower, and the quality is lower.",
+                    "Sin cuenta, todo se baja de YouTube Music: es más lento y la calidad es menor.",
+                ),
+                Fallback::SoundCloud => l.t(
+                    "Without an account everything comes from SoundCloud: fewer songs, and the quality is lower.",
+                    "Sin cuenta, todo se baja de SoundCloud: hay menos canciones y la calidad es menor.",
+                ),
+                Fallback::None => l.t(
+                    "Without an account nothing can download: no other source is on in SETTINGS.",
+                    "Sin cuenta no se descarga nada: no hay otra fuente activada en AJUSTES.",
+                ),
+            }).font(mono(11.0, 500.0)).color(muted()).wrap().shrink().grow(1.0).min_w(0.0))
             .child(link_text("skip-login", l.t("SKIP →", "SALTEAR →")).on_press(|s: &mut State| s.login_open = false)));
     col().key("login-layer").absolute(0.0, 0.0).w_full().h_full().center()
         .child(el().key("login-scrim").absolute(0.0, 0.0).w_full().h_full().fill(ink().alpha(0.35)))

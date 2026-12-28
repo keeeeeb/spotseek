@@ -16,7 +16,7 @@ use crate::gfx;
 use crate::history::{self, History, Library, SavedTrack, Session};
 use crate::media::Media;
 use crate::notes::{self, Level, Note};
-use crate::settings::{Settings, config_dir};
+use crate::settings::{Fallback, Settings, config_dir};
 use crate::update::{self, Up};
 
 /// Seconds the user has to answer "you already have these" once nothing else is downloading.
@@ -40,7 +40,7 @@ pub enum TState {
     Searching,
     Downloading,
     Done,
-    /// Not on Soulseek; the YouTube fallback may still find it.
+    /// Not on Soulseek; the fallback may still find it.
     Failed,
     YtSearch,
     YtDownload,
@@ -1439,7 +1439,7 @@ impl State {
 
     // ---------------------------------------------------------------- picks
 
-    /// Downloads candidate `cand` for track `i`, or (None) takes it from YouTube Music.
+    /// Downloads candidate `cand` for track `i`, or (None) takes it from the fallback.
     pub fn pick(&mut self, i: usize, cand: Option<u32>) {
         let Some(t) = self.tracks.get_mut(i) else { return };
         if !t.in_run || matches!(t.state, TState::Done | TState::Missing | TState::Failed | TState::YtSearch | TState::YtDownload) {
@@ -1459,9 +1459,9 @@ impl State {
     }
 
     /// Manual mode: the best file for every track that waits for a pick. A track whose files
-    /// all failed goes to YouTube Music (when the fallback is on), so nothing is left waiting.
+    /// all failed goes to the fallback (when there is one), so nothing is left waiting.
     pub fn pick_best_for_all(&mut self) {
-        let fallback = self.settings.fallback;
+        let fallback = self.settings.fallback != Fallback::None;
         let picks: Vec<(usize, Option<u32>)> = self
             .tracks
             .iter()
@@ -1582,6 +1582,7 @@ impl State {
             TState::Downloading => format!("{} {pct}%", l.t("DOWNLOADING", "DESCARGANDO")),
             TState::Done => l.t("DOWNLOADED", "DESCARGADA").into(),
             TState::Failed => l.t("NOT ON SOULSEEK", "NO ESTÁ EN SOULSEEK").into(),
+            TState::YtSearch if t.soundcloud => l.t("SEARCHING SOUNDCLOUD", "BUSCANDO EN SOUNDCLOUD").into(),
             TState::YtSearch => l.t("SEARCHING YOUTUBE MUSIC", "BUSCANDO EN YOUTUBE MUSIC").into(),
             TState::YtDownload if t.soundcloud => l.t("DOWNLOADING FROM SOUNDCLOUD", "DESCARGANDO DE SOUNDCLOUD").into(),
             TState::YtDownload => l.t("DOWNLOADING FROM YOUTUBE", "DESCARGANDO DE YOUTUBE").into(),
@@ -2300,7 +2301,7 @@ mod tests {
         s.apply(ev(r#"{"ev":"candidates","i":1,"cands":[{"id":2,"user":"b","ext":"mp3","size":9,"fit":100,"failed":true}]}"#));
         assert_eq!(s.choosing(), 2);
         // No run (a test): pick() needs one to send, so check the choice itself.
-        let fallback = s.settings.fallback;
+        let fallback = s.settings.fallback == Fallback::YouTube;
         let chosen: Vec<Option<u32>> = s.tracks.iter().map(|t| t.cands.iter().find(|c| !c.failed).map(|c| c.id)).collect();
         assert_eq!(chosen, vec![Some(1), None]);
         assert!(fallback, "the default sends the second one to YouTube");

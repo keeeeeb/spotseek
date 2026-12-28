@@ -5,6 +5,29 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+/// Where a song comes from when Soulseek does not have it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Fallback {
+    #[default]
+    YouTube,
+    SoundCloud,
+    None,
+}
+
+impl<'de> Deserialize<'de> for Fallback {
+    /// Before 0.2.9 this was a tick for YouTube Music: `true` or `false`. An unknown value is the
+    /// default, so it never costs the other settings.
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Fallback, D::Error> {
+        let v = serde_json::Value::deserialize(d)?;
+        Ok(match (v.as_bool(), v.as_str()) {
+            (Some(false), _) | (_, Some("none")) => Fallback::None,
+            (_, Some("soundcloud")) => Fallback::SoundCloud,
+            _ => Fallback::YouTube,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -13,7 +36,8 @@ pub struct Settings {
     pub format: String,
     /// kbps of mp3 and m4a files (FLAC has none).
     pub bitrate: String,
-    pub fallback: bool,
+    /// Where a song comes from when Soulseek does not have it.
+    pub fallback: Fallback,
     /// The Soulseek user name (the password is in the system's secure store).
     pub user: String,
     /// "auto" (the system language), "en" or "es".
@@ -36,7 +60,7 @@ impl Default for Settings {
             dir: home().join("Downloads").join("Spotseek").to_string_lossy().into_owned(),
             format: "mp3".into(),
             bitrate: "320".into(),
-            fallback: true,
+            fallback: Fallback::YouTube,
             user: String::new(),
             lang: "auto".into(),
             manual: false,
@@ -109,5 +133,23 @@ pub fn short_path(path: &str) -> String {
     match path.strip_prefix(&h) {
         Some(rest) if !h.is_empty() => format!("~{rest}"),
         _ => path.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_old_fallback_tick() {
+        let read = |j: &str| serde_json::from_str::<Settings>(j).unwrap();
+        assert_eq!(read(r#"{"fallback":true}"#).fallback, Fallback::YouTube);
+        assert_eq!(read(r#"{"fallback":false}"#).fallback, Fallback::None);
+        assert_eq!(read(r#"{"fallback":"later","bitrate":"192"}"#).bitrate, "192");
+        assert_eq!(read("{}").fallback, Fallback::YouTube);
+        for f in [Fallback::YouTube, Fallback::SoundCloud, Fallback::None] {
+            let s = Settings { fallback: f, ..Default::default() };
+            assert_eq!(read(&serde_json::to_string(&s).unwrap()).fallback, f);
+        }
     }
 }

@@ -7,7 +7,7 @@
 //!
 //! `spotseek-backend --serve --events [--user NAME --pass-stdin]` runs many links at the same
 //! time on one Soulseek session (the app window's tabs). Stdin lines name a job:
-//! `{"job":1,"add":{"url":…,"out":…,"format":"mp3","bitrate":320,"fallback":true,"ask":true,
+//! `{"job":1,"add":{"url":…,"out":…,"format":"mp3","bitrate":320,"fallback":"youtube","ask":true,
 //! "manual":false,"cover_out":…}}` starts one, `{"job":1,"cancel":true}` ends it at once, and the
 //! controls above take a `"job"` too. Each event carries its `"job"` (0: the whole engine).
 //!
@@ -32,7 +32,7 @@ use std::io::BufRead;
 use std::path::PathBuf;
 
 use events::{Emitter, Event};
-use pipeline::{Control, Options};
+use pipeline::{Control, Fallback, Options};
 
 const HELP: &str = "spotseek-backend --cli <spotify-or-soundcloud-url>... -o <dir> [options]
 
@@ -41,8 +41,10 @@ const HELP: &str = "spotseek-backend --cli <spotify-or-soundcloud-url>... -o <di
   --events           JSON events on stdout, one per line; stop when stdin closes
   --ask              with --events: read {\"only\":[indexes]} (or {}) after the collection event
   --manual           with --events: wait for {\"pick\":{\"i\":N,\"id\":K}} for each track
-  --no-fallback      do not use YouTube Music
-  --skip-soulseek    no Soulseek account: YouTube Music only
+  --fallback F       where a track comes from when Soulseek does not have it: youtube
+                     (default), soundcloud or none
+  --no-fallback      the same as --fallback none
+  --skip-soulseek    no Soulseek account: only the fallback
   --user NAME        Soulseek user name (else the one in sockseek.conf)
   --pass-stdin       read the Soulseek password from the first stdin line
   --cover-out FILE   with --events: save the collection cover there
@@ -65,7 +67,7 @@ struct Args {
     events: bool,
     ask: bool,
     manual: bool,
-    no_fallback: bool,
+    fallback: Fallback,
     skip_soulseek: bool,
     user: String,
     pass_stdin: bool,
@@ -95,7 +97,8 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "events" => a.events = true,
             "ask" => a.ask = true,
             "manual" => a.manual = true,
-            "no-fallback" => a.no_fallback = true,
+            "fallback" => a.fallback = Fallback::parse(&value("--fallback")?).ok_or("--fallback must be youtube, soundcloud or none")?,
+            "no-fallback" => a.fallback = Fallback::None,
             "skip-soulseek" => a.skip_soulseek = true,
             "user" => a.user = value("--user")?,
             "pass-stdin" => a.pass_stdin = true,
@@ -332,7 +335,7 @@ async fn run(args: Args) -> i32 {
         out_dir: PathBuf::from(args.out),
         format: args.format,
         bitrate: args.bitrate,
-        fallback: !args.no_fallback,
+        fallback: args.fallback,
         account,
         server: std::env::var("SPOTSEEK_SLSK_SERVER").unwrap_or_else(|_| slsk::SERVER.to_string()),
         manual: args.manual && args.events,
@@ -381,6 +384,12 @@ fn job_options(args: &Args, account: Option<(String, String)>, add: &serde_json:
         Some(f) => convert::Format::parse(f).ok_or("format must be mp3, m4a or flac")?,
         None => args.format,
     };
+    // `true` and `false` (YouTube Music or nothing) are the older form.
+    let fallback = match add.get("fallback") {
+        Some(serde_json::Value::Bool(on)) => if *on { Fallback::YouTube } else { Fallback::None },
+        Some(v) => v.as_str().and_then(Fallback::parse).ok_or("fallback must be youtube, soundcloud or none")?,
+        None => args.fallback,
+    };
     let bitrate = match add.get("bitrate") {
         Some(v) => v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())).ok_or("bad bitrate")? as u32,
         None => args.bitrate,
@@ -394,7 +403,7 @@ fn job_options(args: &Args, account: Option<(String, String)>, add: &serde_json:
         out_dir: PathBuf::from(out),
         format,
         bitrate,
-        fallback: b("fallback", !args.no_fallback),
+        fallback,
         account,
         server: std::env::var("SPOTSEEK_SLSK_SERVER").unwrap_or_else(|_| slsk::SERVER.to_string()),
         manual: b("manual", args.manual),
@@ -482,7 +491,10 @@ mod tests {
         assert_eq!(a.url, "https://open.spotify.com/track/x");
         assert_eq!(parse_args(&s(&["--cli", "u1", "u2", "-o", "/out", "u3"])).unwrap().url, "u1 u2 u3");
         assert_eq!((a.out.as_str(), a.bitrate, a.user.as_str(), a.cover_out.as_str()), ("/out", 256, "me", "/c.jpg"));
-        assert!(a.events && a.pass_stdin && a.ask && a.manual && !a.no_fallback);
+        assert!(a.events && a.pass_stdin && a.ask && a.manual && a.fallback == Fallback::YouTube);
+        assert_eq!(parse_args(&s(&["--cli", "u", "--fallback", "soundcloud"])).unwrap().fallback, Fallback::SoundCloud);
+        assert_eq!(parse_args(&s(&["--cli", "u", "--no-fallback"])).unwrap().fallback, Fallback::None);
+        assert!(parse_args(&s(&["--cli", "u", "--fallback", "x"])).is_err());
         assert!(parse_args(&s(&["--cli", "--check-login", "--user", "x"])).unwrap().check_login);
         assert!(parse_args(&s(&["--bitrate", "999"])).is_err());
         assert_eq!(parse_args(&s(&["--format", "flac"])).unwrap().format, convert::Format::Flac);
@@ -492,7 +504,12 @@ mod tests {
         let a = parse_args(&s(&["--serve", "--events", "--format", "m4a"])).unwrap();
         let add = serde_json::json!({"url": "https://soundcloud.com/a/b", "out": "/o", "format": "flac", "bitrate": "256", "manual": true});
         let o = job_options(&a, None, &add).unwrap();
-        assert_eq!((o.format, o.bitrate, o.manual, o.fallback), (convert::Format::Flac, 256, true, true));
+        assert_eq!((o.format, o.bitrate, o.manual, o.fallback), (convert::Format::Flac, 256, true, Fallback::YouTube));
+        let fb = |v: serde_json::Value| job_options(&a, None, &serde_json::json!({"url": "u", "out": "/o", "fallback": v})).map(|o| o.fallback);
+        assert_eq!(fb("soundcloud".into()), Ok(Fallback::SoundCloud));
+        assert_eq!(fb("none".into()), Ok(Fallback::None));
+        assert_eq!((fb(true.into()), fb(false.into())), (Ok(Fallback::YouTube), Ok(Fallback::None)));
+        assert!(fb("x".into()).is_err());
         let o = job_options(&a, None, &serde_json::json!({"url": "u", "out": "/o"})).unwrap();
         assert_eq!(o.format, convert::Format::M4a, "the command line's format when the job names none");
         assert!(job_options(&a, None, &serde_json::json!({"url": "u"})).is_err());

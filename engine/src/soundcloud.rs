@@ -7,6 +7,8 @@ use std::time::Duration;
 use anyhow::{Result, anyhow};
 use serde::Deserialize;
 
+use crate::rank;
+use crate::slsk::SharedFile;
 use crate::spotify::{Collection, Track};
 use crate::youtube::YtDlp;
 
@@ -171,6 +173,42 @@ async fn collection(yt: &YtDlp, top: Entry) -> Result<Collection> {
     Ok(Collection { kind: "playlist".into(), name: top.title.clone().unwrap_or_default(), artist: top.uploader.clone().unwrap_or_default(), cover, tracks })
 }
 
+/// The pages of uploads that are the same song as `t`, best first.
+pub async fn search(yt: &YtDlp, t: &Track) -> Result<Vec<String>> {
+    let q = format!("scsearch10:{} {}", rank::main_artist(&t.artist), t.title.replace(" - ", " "));
+    let out = yt.run(Duration::from_secs(90), &["--flat-playlist", "-J", &q]).await?;
+    let top: Entry = serde_json::from_str(out.trim()).map_err(|e| anyhow!("bad search answer ({e})"))?;
+    Ok(matches(t, &top.entries.unwrap_or_default()))
+}
+
+/// SoundCloud is full of remixes, covers and DJ sets with the song's name: only an upload with
+/// the title, the artist and the length of the song counts.
+const SAME_SONG: u32 = 82;
+
+fn matches(t: &Track, entries: &[Entry]) -> Vec<String> {
+    let mut found: Vec<(u32, String)> = entries.iter().map(|e| (same_song(t, e), e.page())).filter(|(s, u)| *s >= SAME_SONG && !u.is_empty()).collect();
+    // Equal ones stay in SoundCloud's order.
+    found.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
+    found.into_iter().map(|(_, u)| u).collect()
+}
+
+/// How well an upload fits the track (0 to 100), judged like a Soulseek file
+/// "uploader/title". Without a length on both sides it does not reach `SAME_SONG`.
+fn same_song(t: &Track, e: &Entry) -> u32 {
+    let flat = |s: &str| s.replace(['/', '\\'], " ");
+    let title = e.title.clone().unwrap_or_default();
+    let who = [e.uploader.as_deref(), e.artist.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" ");
+    // A remix (or live, …) must be that same one: every word of its title.
+    if rank::is_version(&t.title) {
+        let name = format!(" {} ", rank::norm(&title));
+        if !rank::norm(&t.title).split(' ').all(|w| name.contains(&format!(" {w} "))) {
+            return 0;
+        }
+    }
+    let file = SharedFile { filename: format!("{}/{}.sc", flat(&who), flat(&title)), duration: e.duration.map(|d| d.round() as u32), ..Default::default() };
+    rank::fit(t, &file)
+}
+
 /// The full facts of these tracks: a few yt-dlp runs at the same time, many links each.
 async fn read_full(yt: &YtDlp, urls: &[String]) -> Vec<Entry> {
     if urls.is_empty() {
@@ -198,6 +236,31 @@ async fn read_full(yt: &YtDlp, urls: &[String]) -> Vec<Entry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_search_takes_only_the_same_song() {
+        let e = |title: &str, uploader: &str, secs: f64| Entry { title: Some(title.into()), uploader: Some(uploader.into()), duration: Some(secs), webpage_url: Some(format!("u:{title}")), ..Default::default() };
+        let t = |artist: &str, title: &str, duration: u32| Track { artist: artist.into(), title: title.into(), duration, ..Default::default() };
+        let song = t("Sammy Virji", "Repeaty", 236);
+        let all = [
+            e("Repeaty (Someone Remix)", "Someone", 236.0),
+            e("Sammy Virji - Repeaty (Bootleg)", "DJ", 236.0),
+            e("Sammy Virji - Repeaty", "Label", 242.0),
+            e("Repeaty", "Sammy Virji", 236.4),
+            e("Repeaty", "Another", 236.0),
+            e("Sammy Virji - Repeaty", "Go+ preview", 30.0),
+            e("Sammy Virji DJ set w/ Repeaty", "Radio", 3600.0),
+        ];
+        assert_eq!(matches(&song, &all), ["u:Repeaty", "u:Sammy Virji - Repeaty"]);
+        // The length is not known: not sure enough.
+        assert!(matches(&song, &[Entry { duration: None, ..e("Repeaty", "Sammy Virji", 0.0) }]).is_empty());
+        // A remix: not the original, nor another remix.
+        let remix = t("KURUPT FM", "Get Out The Way - Spooky Remix", 308);
+        let all = [e("KURUPT FM - Get Out The Way", "x", 308.0), e("KURUPT FM - Get Out The Way (Other Remix)", "x", 308.0), e("Get Out The Way (Spooky Remix)", "KURUPT FM", 308.0)];
+        assert_eq!(matches(&remix, &all), ["u:Get Out The Way (Spooky Remix)"]);
+        // "Remastered" is the same song.
+        assert_eq!(matches(&t("Enya", "Only Time - Remastered 2009", 218), &[e("Enya - Only Time", "x", 218.0)]).len(), 1);
+    }
 
     #[test]
     fn links() {

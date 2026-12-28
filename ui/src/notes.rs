@@ -50,6 +50,17 @@ pub struct Note {
 /// Keeps the newest notes only.
 pub const MAX_NOTES: usize = 600;
 
+/// Where the song is looked for next (`source` is the engine's name of it).
+fn next(source: &str, es: bool) -> &'static str {
+    match (source, es) {
+        ("none", _) => "",
+        ("soundcloud", false) => " Trying SoundCloud.",
+        ("soundcloud", true) => " Se busca en SoundCloud.",
+        (_, false) => " Trying YouTube Music.",
+        (_, true) => " Se busca en YouTube Music.",
+    }
+}
+
 /// What the engine's note means, in the user's words. `title` is "Artist – Title" of the track
 /// it is about (or empty).
 #[allow(clippy::too_many_arguments)]
@@ -60,7 +71,12 @@ pub fn word(l: Lang, code: &str, title: &str, peer: &str, message: &str, count: 
     let clock = crate::media::clock(secs as f64);
     match code {
         "signed_in" => l.t("Signed in to Soulseek.", "Sesión iniciada en Soulseek.").into(),
-        "no_account" => l.t("No Soulseek account: every song comes from YouTube Music, which is slower.", "Sin cuenta de Soulseek: todas las canciones vienen de YouTube Music, que es más lento.").into(),
+        "no_account" => match message {
+            "none" => l.t("No Soulseek account, and no other source is on in SETTINGS: nothing can download.", "Sin cuenta de Soulseek, y no hay otra fuente activada en AJUSTES: no se puede descargar nada."),
+            "soundcloud" => l.t("No Soulseek account: every song comes from SoundCloud.", "Sin cuenta de Soulseek: todas las canciones vienen de SoundCloud."),
+            _ => l.t("No Soulseek account: every song comes from YouTube Music, which is slower.", "Sin cuenta de Soulseek: todas las canciones vienen de YouTube Music, que es más lento."),
+        }
+        .into(),
         "login_failed" => {
             if message == "INVALIDPASS" {
                 l.t("Soulseek did not accept the password, or the name is taken. Check your account in SETTINGS.", "Soulseek no aceptó la contraseña, o el nombre ya existe. Revisá tu cuenta en AJUSTES.").into()
@@ -111,9 +127,9 @@ pub fn word(l: Lang, code: &str, title: &str, peer: &str, message: &str, count: 
         }
         "no_files" => {
             if es {
-                format!("{t}: nadie en Soulseek la tiene. Se busca en YouTube Music.")
+                format!("{t}: nadie en Soulseek la tiene.{}", next(message, es))
             } else {
-                format!("{t}: nobody on Soulseek has it. Trying YouTube Music.")
+                format!("{t}: nobody on Soulseek has it.{}", next(message, es))
             }
         }
         "queued" => match (es, count) {
@@ -151,9 +167,9 @@ pub fn word(l: Lang, code: &str, title: &str, peer: &str, message: &str, count: 
         }
         "gave_up" => {
             if es {
-                format!("{t}: fallaron {count} archivos de Soulseek. Se busca en YouTube Music.")
+                format!("{t}: fallaron {count} archivos de Soulseek.{}", next(message, es))
             } else {
-                format!("{t}: {count} Soulseek files failed. Trying YouTube Music.")
+                format!("{t}: {count} Soulseek files failed.{}", next(message, es))
             }
         }
         "downloaded" => {
@@ -189,6 +205,27 @@ pub fn word(l: Lang, code: &str, title: &str, peer: &str, message: &str, count: 
                 format!("{t}: falló la descarga de SoundCloud.")
             } else {
                 format!("{t}: the SoundCloud download failed.")
+            }
+        }
+        "sc_locked" => {
+            if es {
+                format!("{t}: SoundCloud la tiene protegida contra copia, no se puede descargar.")
+            } else {
+                format!("{t}: SoundCloud has it copy-protected, so it cannot be downloaded.")
+            }
+        }
+        "sc_no_match" => {
+            if es {
+                format!("{t}: SoundCloud no tiene una versión que coincida.")
+            } else {
+                format!("{t}: SoundCloud has no version that matches.")
+            }
+        }
+        "sc_search_failed" => {
+            if es {
+                format!("{t}: falló la búsqueda en SoundCloud.")
+            } else {
+                format!("{t}: the SoundCloud search failed.")
             }
         }
         "yt_no_match" => {
@@ -274,7 +311,7 @@ mod tests {
     fn every_code_has_words_in_both_languages() {
         for code in [
             "signed_in", "no_account", "login_failed", "offline", "reconnecting", "reconnected", "search_limit", "found", "no_files", "queued", "peer_failed", "gave_up",
-            "downloaded", "yt_done", "sc_done", "sc_preview", "sc_failed", "yt_no_match", "yt_blocked", "yt_failed", "missing", "convert_failed", "stopping", "found_free", "browsed", "memory", "link_failed",
+            "downloaded", "yt_done", "sc_done", "sc_preview", "sc_failed", "yt_no_match", "yt_blocked", "yt_failed", "missing", "convert_failed", "stopping", "found_free", "browsed", "memory", "link_failed", "sc_no_match", "sc_search_failed", "sc_locked",
         ] {
             for l in [Lang::En, Lang::Es] {
                 assert!(!word(l, code, "A – B", "peer", "", 3, 40).is_empty(), "{code} {l:?}");
@@ -283,6 +320,8 @@ mod tests {
         assert!(word(Lang::En, "offline", "", "", "relogged", 0, 0).contains("somewhere else"));
         assert!(word(Lang::Es, "offline", "", "", "cannot reach the Soulseek server: no answer in time", 0, 0).contains("30 minutos"));
         assert!(word(Lang::Es, "peer_failed", "A – B", "zwem", "queued", 0, 0).contains("cola"));
+        assert!(word(Lang::En, "no_files", "A – B", "", "soundcloud", 0, 0).ends_with("Trying SoundCloud."));
+        assert!(word(Lang::En, "no_files", "A – B", "", "none", 0, 0).ends_with("has it."));
         assert!(word(Lang::En, "unknown", "", "", "", 0, 0).is_empty());
     }
 }

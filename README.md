@@ -5,7 +5,8 @@ public Spotify **playlist**, **album**, or **track** link, or a SoundCloud **tra
 **set**, or a profile's **tracks** or **likes** page. Or paste a list of links (Spotify and
 SoundCloud, mixed): they download as one list. Tracks download from Soulseek
 first (also FLAC and WAV); a SoundCloud track Soulseek does not have comes from its
-own SoundCloud page; the gaps are filled from YouTube Music; and
+own SoundCloud page; the gaps are filled from YouTube Music (or from SoundCloud, or not at
+all: you choose in the settings); and
 every file becomes the format you choose in the settings, at the bitrate you
 choose (FLAC has none: it is lossless). The sound never goes up: a 192 kbps mp3
 stays 192, it is not made a bigger file that sounds the same.
@@ -77,7 +78,8 @@ Soulseek program is needed. At the first launch Spotseek asks for an account; So
 has no sign-up page, so a new name and password there create the account.
 
 An account in `~/.config/sockseek/sockseek.conf` (lines `username = …` and
-`password = …`) also works. Without an account, every track comes from YouTube Music.
+`password = …`) also works. Without an account, every track comes from the other
+source chosen in the settings (YouTube Music, unless you change it).
 
 ## Requirements
 
@@ -164,7 +166,7 @@ engine/target/release/spotseek-backend --cli "<spotify-or-soundcloud-url>" \
 ```
 
 Several links after `--cli` download as one list. `--help` lists every option (`--format m4a|flac`, `--limit N`, `--skip-soulseek`,
-`--no-fallback`, …). The Soulseek account comes from `--user NAME --pass-stdin`, or
+`--fallback youtube|soundcloud|none`, …). The Soulseek account comes from `--user NAME --pass-stdin`, or
 from `~/.config/sockseek/sockseek.conf` (see [Soulseek account](#soulseek-account)).
 
 To check a change before you run it: `cd engine && cargo test --release`, and
@@ -179,12 +181,12 @@ It does no downloading itself: it runs the engine, `engine/` (Rust, the program
 online in one place only, so all tabs share that one engine, its Soulseek session, its
 download slots (12) and the search limit; each tab's link is a job that runs at the same time
 as the others. Stdin lines name the job: `{"job":3,"add":{"url":…,"out":…,"format":"mp3",
-"bitrate":320,"fallback":true,"ask":true,"manual":false,"cover_out":…}}` starts it,
+"bitrate":320,"fallback":"youtube","ask":true,"manual":false,"cover_out":…}}` starts it,
 (`url` may be several links with spaces between them: one track list),
 `{"job":3,"only":[0,2,5]}` answers the track list, `{"job":3,"stop":true}` stops downloading
 (keep and convert what is done), `{"job":3,"cancel":true}` ends it at once, and
 `{"job":3,"pick":{"i":3,"id":7}}` or `{"job":3,"pick":{"i":3,"yt":true}}` downloads that file
-for track 3, or takes it from YouTube Music. The engine writes one JSON event per line (see
+for track 3, or takes it from the fallback (`fallback`: `youtube`, `soundcloud` or `none`). The engine writes one JSON event per line (see
 `engine/src/events.rs`), each with its `job` (0: the Soulseek session as a whole), and stops
 when its stdin closes. `--cli <url> -o <dir>` runs one link on its own. The window looks for `spotseek-backend` next to its own program; set
 `SPOTSEEK_BACKEND` to use another path.
@@ -220,7 +222,10 @@ How the engine works (`engine/src`):
 - `soundcloud.rs` - SoundCloud links, read with yt-dlp: the artist and the title come from
   "Artist - Title" uploads (else the uploader is the artist), without "[FREE DOWNLOAD]" and the
   like. When Soulseek has no file, the track's own SoundCloud audio is downloaded; a
-  SoundCloud Go+ track gives only a 30-second preview, so that one goes to YouTube Music.
+  SoundCloud Go+ track gives only a 30-second preview, so that one goes on to the
+  chosen fallback. `search` is the SoundCloud fallback: only an upload with the title, the artist and
+  the length of the song counts. Songs that SoundCloud copy-protects (many label releases) cannot be
+  downloaded.
 
 In the window:
 

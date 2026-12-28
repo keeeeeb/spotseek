@@ -1,3 +1,12 @@
+## New in 0.2.9
+
+- **Choose what happens when Soulseek does not have a song.** In SETTINGS, IF NOT ON SOULSEEK, TRY
+  has three choices: YOUTUBE (as before), SOUNDCLOUD, or NOTHING (Soulseek only). SoundCloud is
+  searched for the same song: the title, the artist and the length must fit, so remixes, covers and
+  DJ sets are not taken by mistake; many label releases are copy-protected there and cannot be
+  downloaded, so YOUTUBE finds more. With NOTHING, songs of SoundCloud links also come from Soulseek
+  only.
+
 ## New in 0.2.8
 
 - **Paste a list of links.** Paste many Spotify and SoundCloud links at once, one per line (or with

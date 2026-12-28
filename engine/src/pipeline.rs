@@ -1,6 +1,6 @@
 //! One run: read the Spotify list, then for each track at the same time: search Soulseek, rank
 //! the answers, download the best file (the next one when it fails or is too slow), convert it
-//! (to mp3, m4a or flac) at once, and fall back to YouTube Music when Soulseek has nothing.
+//! (to mp3, m4a or flac) at once, and fall back to YouTube Music or SoundCloud when Soulseek has nothing.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,18 +16,44 @@ use crate::events::{Emitter, Event, TrackInfo};
 use crate::rank::{self, Ranker};
 use crate::slsk::{self, Client, ConnectError, Progress};
 use crate::links;
+use crate::soundcloud;
 use crate::spotify::{self, Track};
 use crate::store::{Store, folder_of};
 use crate::youtube::{Candidate, YtDlp};
 use std::collections::{HashMap, HashSet};
+
+/// Where a track comes from when Soulseek does not have it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Fallback {
+    #[default]
+    YouTube,
+    SoundCloud,
+    /// Nowhere: Soulseek only.
+    None,
+}
+
+impl Fallback {
+    pub fn parse(s: &str) -> Option<Fallback> {
+        [Fallback::YouTube, Fallback::SoundCloud, Fallback::None].into_iter().find(|f| f.name() == s)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Fallback::YouTube => "youtube",
+            Fallback::SoundCloud => "soundcloud",
+            Fallback::None => "none",
+        }
+    }
+}
 
 pub struct Options {
     pub input: String,
     pub out_dir: PathBuf,
     pub format: Format,
     pub bitrate: u32,
-    pub fallback: bool,
-    /// The Soulseek account, or None for YouTube Music only.
+    /// Where a track comes from when Soulseek does not have it.
+    pub fallback: Fallback,
+    /// The Soulseek account, or None for the fallback only.
     pub account: Option<(String, String)>,
     pub server: String,
     /// Wait for the user's pick for each track.
@@ -51,7 +77,7 @@ pub enum Control {
     Only(Option<Vec<usize>>),
     /// End the downloads; keep and convert what is finished.
     Stop,
-    /// Download candidate `cand` for track `i`, or (None) take it from YouTube Music.
+    /// Download candidate `cand` for track `i`, or (None) take it from the fallback.
     Pick { i: usize, cand: Option<u32> },
 }
 
@@ -111,6 +137,8 @@ pub struct Shared {
     downloads: Semaphore,
     converts: Semaphore,
     youtube: Semaphore,
+    /// SoundCloud searches at the same time.
+    soundcloud: Semaphore,
     /// Peer memory and search cache.
     store: Mutex<Store>,
     /// One track at a time waits for the search limit, in order; the others wait behind it.
@@ -139,6 +167,7 @@ impl Shared {
             downloads: Semaphore::new(parallel.max(1)),
             converts: Semaphore::new((cpus / 2).clamp(2, 6)),
             youtube: Semaphore::new(2.min(parallel.max(1))),
+            soundcloud: Semaphore::new(4.min(parallel.max(1))),
             store: Mutex::new(Store::load(state_dir)),
             search_gate: tokio::sync::Mutex::new(()),
             busy: Mutex::default(),
@@ -235,6 +264,14 @@ impl Ctx {
     /// people), `line` is the same in plain English for the technical log.
     fn note(&self, code: &str, level: &str, i: Option<usize>, peer: &str, message: &str, count: usize, secs: u32, line: String) {
         self.emit.emit(Event { code: code.into(), level: level.into(), i, peer: peer.into(), message: message.into(), count, secs, line, ..Event::new("note") });
+    }
+
+    /// Where track `t` is looked for when Soulseek does not have it (the first place).
+    fn next_source(&self, t: &Track) -> &'static str {
+        match self.o.fallback {
+            Fallback::YouTube if !t.url.is_empty() => Fallback::SoundCloud.name(),
+            f => f.name(),
+        }
     }
 }
 
@@ -356,7 +393,7 @@ async fn run_in(o: Options, emit: Emitter, mut controls: mpsc::UnboundedReceiver
         emit.emit(Event { code: code.into(), level: level.into(), message: message.into(), line, ..Event::new("note") });
     };
     match sh.login().await {
-        Login::NoAccount => note("no_account", "warn", "", "No Soulseek account: using YouTube Music".into()),
+        Login::NoAccount => note("no_account", "warn", o.fallback.name(), format!("No Soulseek account: fallback {}", o.fallback.name())),
         Login::SignedIn(secs) => note("signed_in", "good", "", format!("Signed in to Soulseek in {secs:.1} s")),
         Login::Refused { reason, detail } => {
             let m = format!("Soulseek login failed: {reason} {detail}").trim().to_string();
@@ -366,7 +403,12 @@ async fn run_in(o: Options, emit: Emitter, mut controls: mpsc::UnboundedReceiver
         Login::Offline(e) => note("offline", "bad", &e, format!("{e}; trying again")),
         Login::Failed(e) => note("offline", "bad", &e, format!("Soulseek: {e}")),
     }
-    emit.emit(Event::phase(if sh.session.get().is_some() { "soulseek" } else { "youtube" }));
+    emit.emit(Event::phase(match o.fallback {
+        _ if sh.session.get().is_some() => "soulseek",
+        Fallback::YouTube => "youtube",
+        Fallback::SoundCloud => "soundcloud_search",
+        Fallback::None => "soulseek",
+    }));
 
     let ctx = Arc::new(Ctx {
         tools: Tools { ffmpeg: o.ffmpeg.clone() },
@@ -530,13 +572,7 @@ async fn track_job(ctx: Arc<Ctx>, i: usize, t: Track, mut picks: mpsc::Unbounded
     let end = match end {
         Some(e) => e,
         None if ctx.stop.is_cancelled() => End::Stopped,
-        // A SoundCloud track: its own audio, then YouTube Music.
-        None if !t.url.is_empty() => match soundcloud(&ctx, i, &t).await {
-            End::Missing if ctx.o.fallback && !ctx.stop.is_cancelled() => youtube(&ctx, i, &t).await,
-            e => e,
-        },
-        None if ctx.o.fallback => youtube(&ctx, i, &t).await,
-        None => End::Missing,
+        None => fall_back(&ctx, i, &t).await,
     };
     // Its file is settled: folders looked at later do not look for it.
     ctx.active.lock().unwrap().remove(&i);
@@ -554,7 +590,7 @@ fn send_cands(ctx: &Ctx, i: usize, r: &mut Ranker, settled: bool, force: bool) {
     }
 }
 
-/// The Soulseek part. None: not found here (try YouTube).
+/// The Soulseek part. None: not found here (try the fallback).
 async fn soulseek(ctx: &Arc<Ctx>, client: Client, i: usize, t: &Track, picks: &mut mpsc::UnboundedReceiver<Pick>) -> Option<End> {
     let mut client = client;
     let c = &mut client;
@@ -688,7 +724,7 @@ async fn soulseek(ctx: &Arc<Ctx>, client: Client, i: usize, t: &Track, picks: &m
     send_cands(ctx, i, &mut ranker, !manual, true);
     let line = format!("{} - {}: {} files in {:.1} s", t.artist, t.title, ranker.cands.len(), t0.elapsed().as_secs_f32());
     if ranker.cands.is_empty() {
-        ctx.note("no_files", "warn", Some(i), "", "", 0, 0, line);
+        ctx.note("no_files", "warn", Some(i), "", ctx.next_source(t), 0, 0, line);
         ctx.emit.emit(Event::track(i, "failed"));
         return None;
     }
@@ -721,7 +757,7 @@ async fn soulseek(ctx: &Arc<Ctx>, client: Client, i: usize, t: &Track, picks: &m
             };
             match p {
                 Some(id) => Some(id),
-                // "From YouTube".
+                // "Use the fallback".
                 None => return None,
             }
         } else {
@@ -762,7 +798,7 @@ async fn soulseek(ctx: &Arc<Ctx>, client: Client, i: usize, t: &Track, picks: &m
         let Some(cand) = ranker.get(id).cloned() else { continue };
         tries += 1;
         if !manual && tries > 6 {
-            ctx.note("gave_up", "warn", Some(i), "", "", 6, 0, format!("{} - {}: 6 files failed, giving up on Soulseek", t.artist, t.title));
+            ctx.note("gave_up", "warn", Some(i), "", ctx.next_source(t), 6, 0, format!("{} - {}: 6 files failed, giving up on Soulseek", t.artist, t.title));
             ctx.emit.emit(Event::track(i, "failed"));
             return None;
         }
@@ -995,6 +1031,59 @@ async fn finish(ctx: &Arc<Ctx>, i: usize, t: &Track, src: &Path) -> End {
     }
 }
 
+/// A track that Soulseek does not have. One from a SoundCloud link has its own audio there,
+/// which is the surest match, so it is tried first with either fallback.
+async fn fall_back(ctx: &Arc<Ctx>, i: usize, t: &Track) -> End {
+    if ctx.o.fallback == Fallback::None {
+        return End::Missing;
+    }
+    if !t.url.is_empty() {
+        let end = soundcloud_page(ctx, i, t, &t.url).await;
+        if end != End::Missing || ctx.stop.is_cancelled() {
+            return end;
+        }
+    }
+    match ctx.o.fallback {
+        Fallback::YouTube => youtube(ctx, i, t).await,
+        Fallback::SoundCloud => soundcloud_search(ctx, i, t).await,
+        Fallback::None => End::Missing,
+    }
+}
+
+/// The SoundCloud fallback: uploads of the same song (the best three are tried).
+async fn soundcloud_search(ctx: &Arc<Ctx>, i: usize, t: &Track) -> End {
+    ctx.emit.emit(Event { source: "soundcloud".into(), ..Event::track(i, "yt_search") });
+    let found = {
+        let _permit = tokio::select! {
+            p = ctx.sh.soundcloud.acquire() => p,
+            _ = ctx.stop.cancelled() => return End::Stopped,
+        };
+        tokio::select! {
+            r = soundcloud::search(&ctx.yt, t) => r,
+            _ = ctx.stop.cancelled() => return End::Stopped,
+        }
+    };
+    let urls = match found {
+        Ok(u) => u,
+        Err(e) => {
+            ctx.note("sc_search_failed", "bad", Some(i), "", "", 0, 0, format!("{} - {}: SoundCloud search failed: {e}", t.artist, t.title));
+            return End::Missing;
+        }
+    };
+    // Its own page was tried already.
+    let urls: Vec<String> = urls.into_iter().filter(|u| *u != t.url).take(3).collect();
+    if urls.is_empty() {
+        ctx.note("sc_no_match", "warn", Some(i), "", "", 0, 0, format!("{} - {}: no good SoundCloud match", t.artist, t.title));
+    }
+    for url in urls {
+        let end = soundcloud_page(ctx, i, t, &url).await;
+        if end != End::Missing || ctx.stop.is_cancelled() {
+            return end;
+        }
+    }
+    End::Missing
+}
+
 /// The YouTube Music fallback.
 async fn youtube(ctx: &Arc<Ctx>, i: usize, t: &Track) -> End {
     // At most 2 from YouTube (more from one address gets blocked), out of the shared budget.
@@ -1045,16 +1134,16 @@ async fn youtube(ctx: &Arc<Ctx>, i: usize, t: &Track) -> End {
     }
 }
 
-/// A SoundCloud track that Soulseek does not have: the audio of its own page.
-async fn soundcloud(ctx: &Arc<Ctx>, i: usize, t: &Track) -> End {
+/// Track `t` from the audio of a SoundCloud page.
+async fn soundcloud_page(ctx: &Arc<Ctx>, i: usize, t: &Track, url: &str) -> End {
     let _slot = tokio::select! {
         p = ctx.sh.downloads.acquire() => p,
         _ = ctx.stop.cancelled() => return End::Stopped,
     };
-    let ev = |state: &str, total: u64| Event { source: "soundcloud".into(), peer: "SoundCloud".into(), url: t.url.clone(), total, ..Event::track(i, state) };
+    let ev = |state: &str, total: u64| Event { source: "soundcloud".into(), peer: "SoundCloud".into(), url: url.to_string(), total, ..Event::track(i, state) };
     ctx.emit.emit(ev("yt_download", 0));
     let dir = ctx.work.join("soundcloud");
-    let cand = Candidate { url: t.url.clone(), ..Default::default() };
+    let cand = Candidate { url: url.to_string(), ..Default::default() };
     let name = i.to_string();
     let got = tokio::select! {
         r = ctx.yt.download(&cand, &dir, &name) => r,
@@ -1063,7 +1152,8 @@ async fn soundcloud(ctx: &Arc<Ctx>, i: usize, t: &Track) -> End {
     let path = match got {
         Ok(p) => p,
         Err(e) => {
-            ctx.note("sc_failed", "warn", Some(i), "", "", 0, 0, format!("{} - {}: SoundCloud download failed: {e}", t.artist, t.title));
+            let code = if e.to_string().contains("DRM") { "sc_locked" } else { "sc_failed" };
+            ctx.note(code, "warn", Some(i), "", "", 0, 0, format!("{} - {}: SoundCloud download failed: {e}", t.artist, t.title));
             return End::Missing;
         }
     };

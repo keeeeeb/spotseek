@@ -105,7 +105,7 @@ pub struct Request {
     pub dir: String,
     pub format: String,
     pub bitrate: String,
-    pub fallback: bool,
+    pub fallback: crate::settings::Fallback,
     /// Wait after the collection event for [`Run::answer`]: which tracks to download.
     pub ask: bool,
     /// The user picks the file for each track.
@@ -119,7 +119,7 @@ pub struct Request {
 pub struct EngineRequest {
     pub user: String,
     pub pass: String,
-    /// No Soulseek account: YouTube Music only.
+    /// No Soulseek account: the fallback only.
     pub skip_soulseek: bool,
     /// Every line the backend writes (stdout and stderr) is copied here.
     pub log: Option<PathBuf>,
@@ -330,7 +330,7 @@ impl Run {
         self.engine.send(serde_json::json!({ "job": self.job, "only": only }));
     }
 
-    /// Downloads candidate `cand` for track `i` (None: from YouTube Music instead).
+    /// Downloads candidate `cand` for track `i` (None: from the fallback instead).
     pub fn pick(&mut self, i: usize, cand: Option<u32>) {
         let v = match cand {
             Some(id) => serde_json::json!({ "job": self.job, "pick": { "i": i, "id": id } }),

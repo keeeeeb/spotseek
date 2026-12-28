@@ -78,6 +78,13 @@ const VERSION_WORDS: &[&str] = &[
     "extended", "club mix", "dub mix", "edit", "reprise", "demo", "acoustic", "unplugged", "version", "vip", "rework", "flip", "chopped",
 ];
 
+/// The title names a certain version (a remix, live, …). "Edit" and "version" alone say too
+/// little: "Radio Edit" and "Album Version" are often left out.
+pub fn is_version(title: &str) -> bool {
+    let t = norm(title);
+    VERSION_WORDS.iter().any(|w| !matches!(*w, "edit" | "version") && has_words(&t, w))
+}
+
 const LOSSLESS: &[&str] = &["flac", "wav", "aif", "aiff", "ape", "wv", "alac"];
 const LOSSY: &[&str] = &["mp3", "m4a", "aac", "ogg", "opus", "wma"];
 
